@@ -356,11 +356,11 @@ class BridgeCompanionService : Service(), BridgeClientListener {
                 }
                 val text = payload.optString("text", "")
                 if (text.isNotEmpty()) {
+                    store.recordClipboard(text, System.currentTimeMillis())
                     mainHandler.post {
                         try {
                             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             cm?.setPrimaryClip(ClipData.newPlainText("BridgeLink", text))
-                            store.recordClipboard(text, System.currentTimeMillis())
                             onLog("Clipboard updated from desktop (${text.length} chars).")
                         } catch (exc: Exception) {
                             onLog("Clipboard write failed: ${exc.message}")

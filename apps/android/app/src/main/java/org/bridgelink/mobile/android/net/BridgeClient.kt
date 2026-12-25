@@ -188,8 +188,7 @@ class BridgeClient(
     ) {
         val gen = connectionGen.incrementAndGet()
         executor.execute {
-            disconnectCurrentLockedOrNull("reconnecting")
-            if (connectionGen.get() != gen) return@execute
+            if (!disconnectIfCurrentGeneration(gen, "reconnecting")) return@execute
 
             var lastError: Exception? = null
             for ((host, port) in endpoints) {
@@ -578,8 +577,33 @@ class BridgeClient(
     }
 
     private fun disconnectForGeneration(gen: Long, reason: String) {
-        if (connectionGen.get() != gen) return
-        disconnectCurrentLockedOrNull(reason)
+        disconnectIfCurrentGeneration(gen, reason)
+    }
+
+    private fun disconnectIfCurrentGeneration(gen: Long, reason: String): Boolean {
+        val sock: Socket?
+        val wasRunning: Boolean
+        synchronized(sendLock) {
+            if (connectionGen.get() != gen) return false
+            wasRunning = running.getAndSet(false)
+            cipher = null
+            outputStream = null
+            pendingPings.clear()
+            sock = socket
+            socket = null
+        }
+        if (sock != null) {
+            try {
+                sock.close()
+            } catch (_: Exception) {
+            }
+        }
+        if (wasRunning && reason != "reconnecting" && reason != "unpaired") {
+            val next = if (store.getPrimaryPeer() != null) SessionState.DISCONNECTED else SessionState.UNPAIRED
+            updateState(next, reason)
+            listener.onLog("Disconnected ($reason)")
+        }
+        return true
     }
 
     private fun disconnectCurrentLockedOrNull(reason: String) {
