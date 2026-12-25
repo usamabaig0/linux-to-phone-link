@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=BridgeLink
+GenericName=Phone Companion
+Comment=Private, local-first Linux and Android companion
+Exec=bridgelink-desktop %u
+Icon=org.bridgelink.desktop.linux
+Terminal=false
+Categories=Network;Utility;Telephony;
+MimeType=x-scheme-handler/bridgelink;x-scheme-handler/tel;x-scheme-handler/sms;
+Keywords=phone;android;companion;notifications;sms;calls;clipboard;mirror;
+StartupNotify=true
+StartupWMClass=org.bridgelink.desktop.linux

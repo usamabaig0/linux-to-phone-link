@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Executable GTK3 desktop launcher for BridgeLink."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+from typing import List, Optional
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+for subdir in ("core", "adapters/linux", "apps/linux"):
+    p = str(REPO_ROOT / subdir)
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from bridgelink_desktop.app import is_display_available, run_desktop_app
+
+
+def _extract_uri_arg(uri: Optional[str]) -> Optional[str]:
+    if not uri:
+        return None
+    s = uri.strip()
+    lower = s.lower()
+    if lower.startswith(("bridgelink://", "tel:", "sms:")):
+        return s
+    return None
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="bridgelink-desktop",
+        description="BridgeLink GTK3 desktop companion application",
+    )
+    parser.add_argument(
+        "--runtime-dir",
+        default=None,
+        help="Runtime directory containing bridgelink-ipc.sock and ipc.token",
+    )
+    parser.add_argument(
+        "uri",
+        nargs="?",
+        default=None,
+        help="Optional URI to open (bridgelink://, tel:, or sms:)",
+    )
+    args = parser.parse_args(argv)
+
+    if not is_display_available():
+        print(
+            "Error: No graphical display detected (DISPLAY/WAYLAND_DISPLAY unset). "
+            "Use bridgelink-cli for headless operation or run inside a desktop session.",
+            file=sys.stderr,
+        )
+        return 1
+
+    target_uri = _extract_uri_arg(args.uri)
+    if args.uri and target_uri is None:
+        print(f"Warning: Ignoring unsupported URI argument: {args.uri}", file=sys.stderr)
+
+    return run_desktop_app(runtime_dir=args.runtime_dir, initial_uri=target_uri)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

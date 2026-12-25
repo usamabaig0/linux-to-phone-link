@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Command-line interface for the BridgeLink Linux companion daemon."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+for subdir in ("core", "adapters/linux", "apps/linux"):
+    p = str(REPO_ROOT / subdir)
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from bridgelink_desktop.ipc_client import (
+    BridgeIpcClient,
+    DaemonNotRunningError,
+    IpcCommandError,
+    IpcError,
+)
+
+
+def _fmt_ts(ms: Any) -> str:
+    try:
+        val = int(ms)
+        if val <= 0:
+            return "-"
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(val / 1000.0))
+    except (TypeError, ValueError):
+        return "-"
+
+
+def _fmt_size(num_bytes: Any) -> str:
+    try:
+        n = int(num_bytes)
+    except (TypeError, ValueError):
+        return "-"
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if n < 1024 or unit == "GiB":
+            return f"{n} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n_f = n / 1024.0
+        if n_f < 1024:
+            return f"{n_f:.1f} {unit}"
+        n = int(n_f)
+    return f"{num_bytes} B"
+
+
+def _print_json(obj: Any) -> None:
+    print(json.dumps(obj, indent=2, sort_keys=False))
+
+
+def _print_status(data: Dict[str, Any]) -> None:
+    print(f"{data.get('app_name', 'BridgeLink')} v{data.get('app_version', '?')}")
+    print(f"  Device:      {data.get('device_name', '?')} ({data.get('device_id', '?')})")
+    print(f"  Listening:   {data.get('host', '?')}:{data.get('port', '?')}")
+    print(f"  mDNS:        {'advertising' if data.get('mdns_advertising') else 'inactive'}")
+    sessions = data.get("sessions") or []
+    print(f"  Sessions:    {len(sessions)}")
+    for s in sessions:
+        print(
+            f"    - {s.get('peer_name', '?')} ({s.get('peer_os', '?')}) "
+            f"@ {s.get('peer_addr', '?')} [id={s.get('peer_device_id', '?')}, sas={s.get('sas_code', '?')}]"
+        )
+    peers = data.get("trusted_peers") or []
+    print(f"  Trusted:     {len(peers)}")
+    for p in peers:
+        print(f"    - {p.get('display_name', '?')} ({p.get('os_family', '?')}) [id={p.get('device_id', '?')}]")
+    ring = data.get("ring_state") or {}
+    print(f"  Ring state:  {'ringing' if ring.get('ringing') else 'idle'}")
+    print(
+        "  Adapters:    "
+        f"notify={'yes' if data.get('notifications_available') else 'no'} "
+        f"clipboard={'yes' if data.get('clipboard_available') else 'no'} "
+        f"bluetooth={'yes' if data.get('bluetooth_available') else 'no'}"
+    )
+
+
+def _print_pair_info(data: Dict[str, Any]) -> None:
+    print(f"Device:      {data.get('device_name', '?')} ({data.get('device_id', '?')})")
+    print(f"PIN:         {data.get('pin', '?')}")
+    print(f"Pairing URI: {data.get('pairing_uri', '?')}")
+    endpoints = data.get("endpoints") or []
+    print(f"Endpoints:   {', '.join(endpoints) if endpoints else '-'}")
+
+
+def _print_notifications(data: Dict[str, Any]) -> None:
+    items = data.get("notifications") or []
+    if not items:
+        print("No mirrored notifications.")
+        return
+    for n in items:
+        app = n.get("app_name") or n.get("package_id") or "App"
+        ts = _fmt_ts(n.get("timestamp_ms"))
+        print(f"[{ts}] {app}: {n.get('title', '')}")
+        if n.get("body"):
+            print(f"  {n['body']}")
+
+
+def _print_messages(data: Dict[str, Any]) -> None:
+    msgs = data.get("messages") or []
+    convs = data.get("conversations") or []
+    if msgs:
+        for m in msgs:
+            direction = "->" if m.get("direction") == "out" else "<-"
+            ts = _fmt_ts(m.get("ts_ms"))
+            print(f"[{ts}] {direction} {m.get('sender', '?')}: {m.get('body', '')} ({m.get('status', '')})")
+        return
+    if not convs:
+        print("No conversations.")
+        return
+    for c in convs:
+        ts = _fmt_ts(c.get("last_message_ms"))
+        print(f"[{ts}] {c.get('thread_id')} ({c.get('title', '')}): {c.get('snippet', '')}")
+
+
+def _print_calls(data: Dict[str, Any]) -> None:
+    calls = data.get("calls") or []
+    if not calls:
+        print("No call history.")
+        return
+    for c in calls:
+        ts = _fmt_ts(c.get("started_ms"))
+        who = c.get("contact_name") or c.get("remote_number") or "Unknown"
+        print(f"[{ts}] {c.get('direction', '?'):>8}  {who} ({c.get('duration_sec', 0)}s)")
+
+
+def _print_files(data: Dict[str, Any]) -> None:
+    entries = data.get("entries") or []
+    rel = data.get("path") or "/"
+    print(f"Path: {rel}")
+    if not entries:
+        print("  (empty)")
+        return
+    for e in entries:
+        kind = "d" if e.get("is_dir") else "-"
+        size = "-" if e.get("is_dir") else _fmt_size(e.get("size_bytes", 0))
+        print(f"  [{kind}] {e.get('relative_path', e.get('name', '?'))}  ({size})")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    sub_common = argparse.ArgumentParser(add_help=False)
+    sub_common.add_argument(
+        "--runtime-dir",
+        default=argparse.SUPPRESS,
+        help="Runtime directory containing bridgelink-ipc.sock and ipc.token",
+    )
+    sub_common.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        default=argparse.SUPPRESS,
+        help="Output raw JSON response data",
+    )
+
+    parser = argparse.ArgumentParser(
+        prog="bridgelink-cli",
+        description="CLI client for the BridgeLink Linux daemon",
+    )
+    parser.add_argument(
+        "--runtime-dir",
+        default=None,
+        help="Runtime directory containing bridgelink-ipc.sock and ipc.token",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        default=False,
+        help="Output raw JSON response data",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("status", parents=[sub_common], help="Show daemon and peer connection status")
+    sub.add_parser("pair-info", parents=[sub_common], help="Show current pairing URI, PIN, and endpoints")
+    sub.add_parser("new-pin", parents=[sub_common], help="Rotate pairing PIN and QR token")
+    sub.add_parser("notifications", parents=[sub_common], help="List mirrored notifications")
+
+    p_msg = sub.add_parser("messages", parents=[sub_common], help="List conversations or messages in a thread")
+    p_msg.add_argument("--thread", default=None, help="Thread ID to inspect")
+
+    p_sms = sub.add_parser("send-sms", parents=[sub_common], help="Queue/send an SMS message")
+    p_sms.add_argument("--to", required=True, help="Recipient phone number or thread ID")
+    p_sms.add_argument("--body", required=True, help="Message body text")
+
+    sub.add_parser("calls", parents=[sub_common], help="Show call history")
+
+    p_ring = sub.add_parser("ring", parents=[sub_common], help="Start or stop Ring My Phone")
+    p_ring.add_argument("--stop", action="store_true", help="Stop ringing instead of starting")
+
+    p_clip = sub.add_parser("clipboard-push", parents=[sub_common], help="Push text to connected phone clipboard")
+    p_clip.add_argument("text", help="Text to push to clipboard")
+
+    p_url = sub.add_parser("share-url", parents=[sub_common], help="Share a URL with the connected phone")
+    p_url.add_argument("url", help="URL to share")
+    p_url.add_argument("--title", default="", help="Optional link title")
+
+    p_files = sub.add_parser("list-files", parents=[sub_common], help="List files inside the shared directory")
+    p_files.add_argument("--path", default="", help="Relative subdirectory path")
+
+    p_diag = sub.add_parser("export-diagnostics", parents=[sub_common], help="Export sanitized diagnostics")
+    p_diag.add_argument("--out", default=None, help="Write sanitized diagnostics to a file (0600)")
+
+    p_unpair = sub.add_parser("unpair", parents=[sub_common], help="Unpair and wipe local store for a device")
+    p_unpair.add_argument("device_id", help="Target paired device ID")
+
+    sub.add_parser("shutdown", parents=[sub_common], help="Gracefully shut down the daemon")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    client = BridgeIpcClient(runtime_dir=args.runtime_dir)
+
+    try:
+        cmd = args.command
+        if cmd == "status":
+            data = client.status()
+            _print_json(data) if args.as_json else _print_status(data)
+        elif cmd == "pair-info":
+            data = client.pair_info()
+            _print_json(data) if args.as_json else _print_pair_info(data)
+        elif cmd == "new-pin":
+            data = client.new_pin()
+            _print_json(data) if args.as_json else _print_pair_info(data)
+        elif cmd == "notifications":
+            data = client.notifications()
+            _print_json(data) if args.as_json else _print_notifications(data)
+        elif cmd == "messages":
+            data = client.messages(thread_id=args.thread)
+            _print_json(data) if args.as_json else _print_messages(data)
+        elif cmd == "send-sms":
+            data = client.send_sms(to=args.to, body=args.body)
+            if args.as_json:
+                _print_json(data)
+            else:
+                print(
+                    f"Queued SMS id={data.get('msg_id')} to={data.get('thread_id')} "
+                    f"forwarded={data.get('forwarded')}"
+                )
+        elif cmd == "calls":
+            data = client.calls()
+            _print_json(data) if args.as_json else _print_calls(data)
+        elif cmd == "ring":
+            action = "stop" if args.stop else "start"
+            data = client.ring(action=action)
+            if args.as_json:
+                _print_json(data)
+            else:
+                state = "ringing" if data.get("ringing") else "stopped"
+                print(f"Ring state: {state} (forwarded={data.get('forwarded')})")
+        elif cmd == "clipboard-push":
+            data = client.clipboard_push(text=args.text)
+            if args.as_json:
+                _print_json(data)
+            else:
+                print(
+                    f"Clipboard push accepted={data.get('accepted')} "
+                    f"forwarded={data.get('forwarded')}"
+                )
+        elif cmd == "share-url":
+            data = client.share_url(uri=args.url, title=args.title)
+            if args.as_json:
+                _print_json(data)
+            else:
+                print(
+                    f"Shared URL id={data.get('uri_id')} forwarded={data.get('forwarded')}"
+                )
+        elif cmd == "list-files":
+            data = client.list_files(path=args.path)
+            _print_json(data) if args.as_json else _print_files(data)
+        elif cmd == "export-diagnostics":
+            data = client.export_diagnostics()
+            log_text = str(data.get("sanitized_log", ""))
+            if args.out:
+                out_path = Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(str(out_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write(log_text)
+                        if log_text and not log_text.endswith("\n"):
+                            fh.write("\n")
+                except Exception:
+                    raise
+                if args.as_json:
+                    _print_json({"saved_to": str(out_path), "bytes": len(log_text.encode("utf-8"))})
+                else:
+                    print(f"Saved sanitized diagnostics to {out_path}")
+            else:
+                _print_json(data) if args.as_json else print(log_text)
+        elif cmd == "unpair":
+            data = client.unpair(device_id=args.device_id)
+            if args.as_json:
+                _print_json(data)
+            else:
+                print(f"Unpaired {data.get('device_id')} (removed={data.get('removed')})")
+        elif cmd == "shutdown":
+            data = client.shutdown()
+            if args.as_json:
+                _print_json(data)
+            else:
+                print("Daemon shutdown requested.")
+        else:
+            parser.error(f"Unknown command: {cmd}")
+            return 2
+        return 0
+    except DaemonNotRunningError as exc:
+        if args.as_json:
+            _print_json({"ok": False, "error": "daemon_not_running", "message": str(exc)})
+        else:
+            print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except IpcCommandError as exc:
+        if args.as_json:
+            _print_json(exc.response or {"ok": False, "error": str(exc)})
+        else:
+            print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except IpcError as exc:
+        if args.as_json:
+            _print_json({"ok": False, "error": str(exc)})
+        else:
+            print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
