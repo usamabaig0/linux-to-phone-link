@@ -73,11 +73,14 @@ install_wrapper() {
     if [[ "${DRY_RUN}" -eq 1 ]]; then
         printf '[dry-run] write-wrapper %q -> %q\n' "$dst" "$target"
     else
-        cat > "$dst" <<EOF
+        local tmp
+        tmp="$(mktemp "${BIN_DIR}/.${name}.XXXXXX")"
+        cat > "$tmp" <<EOF
 #!/usr/bin/env bash
 exec "${target}" "\$@"
 EOF
-        chmod 0755 "$dst"
+        chmod 0755 "$tmp"
+        mv -f "$tmp" "$dst"
     fi
 }
 
