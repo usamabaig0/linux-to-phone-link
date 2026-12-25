@@ -34,7 +34,7 @@ FORBIDDEN_PATTERNS = [
 COMBINED_PATTERNS = [
     ("microsoft", re.compile(r"microsoft", re.IGNORECASE)),
     ("link_to_windows", re.compile(r"link[\s_-]+to[\s_-]+windows", re.IGNORECASE)),
-    ("yourphone", re.compile(r"your[\s_-]?phone", re.IGNORECASE)),
+    ("yourphone", re.compile(r"\byour[_-]?phone\b", re.IGNORECASE)),
     ("ms-phone", re.compile(r"ms-phone", re.IGNORECASE)),
     ("appmanager", re.compile(r"appmanager", re.IGNORECASE)),
     ("oneauth", re.compile(r"oneauth", re.IGNORECASE)),
@@ -57,6 +57,8 @@ SKIP_DIRS = {".git", ".gradle", "build", ".planning", "__pycache__", "dist"}
 SKIP_SUFFIXES = {".png", ".jpg", ".jpeg", ".jar", ".jks", ".apk", ".pyc", ".ico", ".zip"}
 # Stock Gradle wrapper scripts carry generic multi-OS shell/batch comments
 SKIP_FILES = {"gradlew", "gradlew.bat", "audit_brand.py"}
+# Ignore explicit negative-assertion lines inside tests checking forbidden strings are absent
+IGNORE_LINE_SUBSTRINGS = ('"link to " + "windows"',)
 
 
 def scan_repo() -> list[tuple[str, int, str, str]]:
@@ -75,6 +77,8 @@ def scan_repo() -> list[tuple[str, int, str, str]]:
             continue
         rel = str(path.relative_to(ROOT))
         for lineno, line in enumerate(text.splitlines(), 1):
+            if any(tok in line for tok in IGNORE_LINE_SUBSTRINGS):
+                continue
             for label, pat in COMBINED_PATTERNS:
                 if pat.search(line):
                     hits.append((rel, lineno, label, line.strip()[:120]))

@@ -6,3 +6,4 @@ __pycache__/
 *.jks
 local.properties
 .superpowers/
+dist/
