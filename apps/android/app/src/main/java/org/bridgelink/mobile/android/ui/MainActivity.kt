@@ -1,6 +1,7 @@
 package org.bridgelink.mobile.android.ui
 
 import android.Manifest
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
@@ -18,9 +19,11 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import org.bridgelink.mobile.android.R
+import org.bridgelink.mobile.android.crypto.BridgeCrypto
 import org.bridgelink.mobile.android.net.BridgeProtocol
 import org.bridgelink.mobile.android.net.DiscoveredDesktop
 import org.bridgelink.mobile.android.net.NsdDiscovery
@@ -70,7 +73,7 @@ class MainActivity : AppCompatActivity(), BridgeCompanionService.UiCallback {
             svc.addUiCallback(this@MainActivity)
             pendingDeepLinkUri?.let { uri ->
                 pendingDeepLinkUri = null
-                handlePairingUri(uri)
+                promptConfirmDeepLinkPairing(uri)
             }
         }
 
@@ -210,7 +213,23 @@ class MainActivity : AppCompatActivity(), BridgeCompanionService.UiCallback {
 
         findViewById<Button>(R.id.btnSendClipboard).setOnClickListener {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            val clip = cm?.primaryClip
+            if (clip == null || clip.itemCount <= 0) {
+                Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val extras = clip.description?.extras
+            val isSensitive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+            } else {
+                extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true
+            }
+            if (isSensitive) {
+                appendLog("Refused to send sensitive clipboard content.")
+                Toast.makeText(this, "Sensitive clipboard content blocked", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val text = clip.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
             if (text.isBlank()) {
                 Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
@@ -249,15 +268,47 @@ class MainActivity : AppCompatActivity(), BridgeCompanionService.UiCallback {
 
     private fun captureIncomingDeepLink(intent: Intent?) {
         val data = intent?.data ?: return
-        if (data.scheme == "bridgelink" && data.host == "pair") {
+        if (intent.action == Intent.ACTION_VIEW && data.scheme == "bridgelink" && data.host == "pair") {
             val uriStr = data.toString()
             etPairUri.setText(uriStr)
             if (service != null) {
-                handlePairingUri(uriStr)
+                promptConfirmDeepLinkPairing(uriStr)
             } else {
                 pendingDeepLinkUri = uriStr
             }
         }
+    }
+
+    private fun promptConfirmDeepLinkPairing(uriStr: String) {
+        val payload = try {
+            BridgeProtocol.parsePairingUri(uriStr)
+        } catch (exc: Exception) {
+            appendLog("Invalid pairing deep link: ${exc.message}")
+            Toast.makeText(this, "Invalid pairing link", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val nowSec = System.currentTimeMillis() / 1000L
+        if (payload.expiresAtEpochSec > 0L && nowSec > payload.expiresAtEpochSec) {
+            appendLog("Ignored expired pairing deep link.")
+            Toast.makeText(this, "Pairing link has expired", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val fingerprint = try {
+            BridgeCrypto.computeDeviceId(BridgeCrypto.b64d(payload.publicKeySpkiB64)).take(13)
+        } catch (_: Exception) {
+            "unknown"
+        }
+        val endpointsSummary = payload.endpoints.joinToString(", ").ifBlank { "none" }
+        AlertDialog.Builder(this)
+            .setTitle("Pair with ${payload.deviceName}?")
+            .setMessage(
+                "Endpoint: $endpointsSummary\n" +
+                    "Key fingerprint: $fingerprint\n\n" +
+                    "Only pair with a Linux desktop you trust and control.",
+            )
+            .setPositiveButton("Pair") { _, _ -> handlePairingUri(uriStr) }
+            .setNegativeButton("Cancel") { _, _ -> appendLog("Cancelled deep-link pairing.") }
+            .show()
     }
 
     private fun handlePairingUri(uri: String) {

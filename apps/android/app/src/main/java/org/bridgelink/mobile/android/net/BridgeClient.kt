@@ -59,6 +59,7 @@ class BridgeClient(
     private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
     private val sendLock = Any()
     private val msgIdCounter = AtomicLong(0L)
+    private val connectionGen = AtomicLong(0L)
     private val running = AtomicBoolean(false)
     private val pendingPings = ConcurrentHashMap<Long, Long>()
 
@@ -93,6 +94,8 @@ class BridgeClient(
 
     init {
         scheduler.scheduleAtFixedRate({
+            val cutoffNs = System.nanoTime() - TimeUnit.SECONDS.toNanos(30)
+            pendingPings.entries.removeIf { it.value < cutoffNs }
             if (state == SessionState.CONNECTED) {
                 try {
                     sendPing()
@@ -130,10 +133,21 @@ class BridgeClient(
 
     fun pairWithUri(uriString: String) {
         val payload = BridgeProtocol.parsePairingUri(uriString)
-        val firstEndpoint = payload.endpoints.firstOrNull()
-            ?: throw IllegalArgumentException("Pairing URI has no endpoints")
-        val (host, port) = BridgeProtocol.parseEndpoint(firstEndpoint)
-        connectAsync(host = host, port = port, pairingToken = payload.token, pairingPin = null)
+        val nowSec = System.currentTimeMillis() / 1000L
+        if (payload.expiresAtEpochSec > 0L && nowSec > payload.expiresAtEpochSec) {
+            throw IllegalArgumentException("Pairing URI has expired")
+        }
+        if (payload.endpoints.isEmpty()) {
+            throw IllegalArgumentException("Pairing URI has no endpoints")
+        }
+        val expectedSpki = BridgeCrypto.b64d(payload.publicKeySpkiB64)
+        val parsedEndpoints = payload.endpoints.map { BridgeProtocol.parseEndpoint(it) }
+        connectWithEndpointsAsync(
+            endpoints = parsedEndpoints,
+            pairingToken = payload.token,
+            pairingPin = null,
+            expectedServerSpki = expectedSpki,
+        )
     }
 
     fun pairWithPin(host: String, port: Int, pin: String) {
@@ -156,146 +170,227 @@ class BridgeClient(
         port: Int,
         pairingToken: ByteArray? = null,
         pairingPin: String? = null,
+        expectedServerSpki: ByteArray? = null,
     ) {
+        connectWithEndpointsAsync(
+            endpoints = listOf(host to port),
+            pairingToken = pairingToken,
+            pairingPin = pairingPin,
+            expectedServerSpki = expectedServerSpki,
+        )
+    }
+
+    private fun connectWithEndpointsAsync(
+        endpoints: List<Pair<String, Int>>,
+        pairingToken: ByteArray? = null,
+        pairingPin: String? = null,
+        expectedServerSpki: ByteArray? = null,
+    ) {
+        val gen = connectionGen.incrementAndGet()
         executor.execute {
-            disconnect("reconnecting")
-            updateState(SessionState.CONNECTING, "$host:$port")
-            listener.onLog("Connecting to $host:$port...")
-            try {
-                val sock = Socket()
-                sock.tcpNoDelay = true
-                sock.connect(InetSocketAddress(host, port), 8000)
-                sock.soTimeout = 0
-                val input = sock.getInputStream()
-                val output = sock.getOutputStream()
+            disconnectCurrentLockedOrNull("reconnecting")
+            if (connectionGen.get() != gen) return@execute
 
-                updateState(SessionState.HANDSHAKING, "$host:$port")
-                val mode = if (pairingToken != null || pairingPin != null) "pair" else "reconnect"
-                val eph = DeviceIdentityKeys.generate()
-                val clientNonce = BridgeCrypto.randomBytes(32)
-                val alpn = ALPN_PROTOCOL_ID
+            var lastError: Exception? = null
+            for ((host, port) in endpoints) {
+                if (connectionGen.get() != gen) return@execute
+                var sock: Socket? = null
+                try {
+                    updateState(SessionState.CONNECTING, "$host:$port")
+                    listener.onLog("Connecting to $host:$port...")
+                    val candidate = Socket()
+                    candidate.tcpNoDelay = true
+                    candidate.connect(InetSocketAddress(host, port), 8000)
+                    candidate.soTimeout = 0
+                    sock = candidate
 
-                val clientHello = JSONObject().apply {
-                    put("alpn", alpn)
-                    put("v", PROTOCOL_VERSION)
-                    put("mode", mode)
-                    put("device_id", identity.deviceId)
-                    put("name", deviceName)
-                    put("os", "android")
-                    put("app_version", appVersion)
-                    put("id_pk", identity.publicSpkiB64())
-                    put("eph_pk", eph.publicSpkiB64())
-                    put("nonce", BridgeCrypto.b64e(clientNonce))
-                }
-                sendJsonFrame(output, clientHello)
+                    if (connectionGen.get() != gen) {
+                        try {
+                            candidate.close()
+                        } catch (_: Exception) {
+                        }
+                        return@execute
+                    }
 
-                val serverHello = recvJsonFrame(input)
-                if (serverHello.has("error")) {
-                    throw SecurityException("Server rejected handshake: ${serverHello.optString("error")}")
-                }
+                    val input = candidate.getInputStream()
+                    val output = candidate.getOutputStream()
 
-                val srvIdPk = BridgeCrypto.b64d(serverHello.getString("id_pk"))
-                val srvEphPk = BridgeCrypto.b64d(serverHello.getString("eph_pk"))
-                val srvNonce = BridgeCrypto.b64d(serverHello.getString("nonce"))
-                val srvSig = BridgeCrypto.b64d(serverHello.getString("sig"))
-                val srvDeviceId = BridgeCrypto.computeDeviceId(srvIdPk)
+                    updateState(SessionState.HANDSHAKING, "$host:$port")
+                    val mode = if (pairingToken != null || pairingPin != null) "pair" else "reconnect"
+                    val eph = DeviceIdentityKeys.generate()
+                    val clientNonce = BridgeCrypto.randomBytes(32)
+                    val alpn = ALPN_PROTOCOL_ID
 
-                if (srvDeviceId != serverHello.optString("device_id", "")) {
-                    throw SecurityException("Server device_id mismatch")
-                }
+                    val clientHello = JSONObject().apply {
+                        put("alpn", alpn)
+                        put("v", PROTOCOL_VERSION)
+                        put("mode", mode)
+                        put("device_id", identity.deviceId)
+                        put("name", deviceName)
+                        put("os", "android")
+                        put("app_version", appVersion)
+                        put("id_pk", identity.publicSpkiB64())
+                        put("eph_pk", eph.publicSpkiB64())
+                        put("nonce", BridgeCrypto.b64e(clientNonce))
+                    }
+                    sendJsonFrame(output, clientHello)
 
-                val sep = "|".toByteArray(Charsets.UTF_8)
-                val transcript = concat(
-                    alpn.toByteArray(Charsets.UTF_8),
-                    sep,
-                    clientNonce,
-                    sep,
-                    srvNonce,
-                    sep,
-                    eph.publicSpkiDer(),
-                    sep,
-                    srvEphPk,
-                    sep,
-                    identity.publicSpkiDer(),
-                    sep,
-                    srvIdPk,
-                )
+                    val serverHello = recvJsonFrame(input)
+                    if (serverHello.has("error")) {
+                        throw SecurityException("Server rejected handshake: ${serverHello.optString("error")}")
+                    }
+                    if (serverHello.optString("alpn", "") != ALPN_PROTOCOL_ID) {
+                        throw SecurityException("Server ALPN mismatch")
+                    }
+                    if (serverHello.optInt("v", -1) != PROTOCOL_VERSION) {
+                        throw SecurityException("Server protocol version mismatch")
+                    }
 
-                if (!DeviceIdentityKeys.verifySignature(srvIdPk, transcript, srvSig)) {
-                    throw SecurityException("Server ECDSA transcript signature invalid")
-                }
+                    val srvIdPk = BridgeCrypto.b64d(serverHello.getString("id_pk"))
+                    val srvEphPk = BridgeCrypto.b64d(serverHello.getString("eph_pk"))
+                    val srvNonce = BridgeCrypto.b64d(serverHello.getString("nonce"))
+                    val srvSig = BridgeCrypto.b64d(serverHello.getString("sig"))
+                    val srvDeviceId = BridgeCrypto.computeDeviceId(srvIdPk)
 
-                if (mode == "reconnect") {
-                    val pinned = store.getPeerSpki(srvDeviceId)
-                    if (pinned == null || !BridgeCrypto.constantTimeEquals(pinned, srvIdPk)) {
-                        throw SecurityException("Untrusted or changed server identity key")
+                    if (srvDeviceId != serverHello.optString("device_id", "")) {
+                        throw SecurityException("Server device_id mismatch")
+                    }
+
+                    if (expectedServerSpki != null && !BridgeCrypto.constantTimeEquals(expectedServerSpki, srvIdPk)) {
+                        throw SecurityException("Server public key does not match pairing URI")
+                    }
+
+                    val sep = "|".toByteArray(Charsets.UTF_8)
+                    val transcript = concat(
+                        alpn.toByteArray(Charsets.UTF_8),
+                        sep,
+                        clientNonce,
+                        sep,
+                        srvNonce,
+                        sep,
+                        eph.publicSpkiDer(),
+                        sep,
+                        srvEphPk,
+                        sep,
+                        identity.publicSpkiDer(),
+                        sep,
+                        srvIdPk,
+                    )
+
+                    if (!DeviceIdentityKeys.verifySignature(srvIdPk, transcript, srvSig)) {
+                        throw SecurityException("Server ECDSA transcript signature invalid")
+                    }
+
+                    if (mode == "reconnect") {
+                        val pinned = store.getPeerSpki(srvDeviceId)
+                        if (pinned == null || !BridgeCrypto.constantTimeEquals(pinned, srvIdPk)) {
+                            throw SecurityException("Untrusted or changed server identity key")
+                        }
+                    }
+
+                    val shared = eph.deriveSharedSecret(srvEphPk)
+                    val salt = concat(clientNonce, srvNonce)
+                    val sas = BridgeCrypto.computeSasCode(shared, eph.publicSpkiDer(), srvEphPk)
+
+                    val cliSig = identity.sign(transcript)
+                    val authDoc = JSONObject().apply {
+                        put("sig", BridgeCrypto.b64e(cliSig))
+                    }
+                    if (pairingToken != null) {
+                        val proof = BridgeCrypto.hkdfSha256(shared, salt, "pair-token-proof".toByteArray(Charsets.UTF_8), 32)
+                        authDoc.put("pair_mac", BridgeCrypto.b64e(BridgeCrypto.hmacSha256(pairingToken, concat(proof, srvIdPk))))
+                    } else if (pairingPin != null) {
+                        val proof = BridgeCrypto.hkdfSha256(shared, salt, "pair-pin-proof".toByteArray(Charsets.UTF_8), 32)
+                        authDoc.put(
+                            "pin_mac",
+                            BridgeCrypto.b64e(BridgeCrypto.hmacSha256(pairingPin.toByteArray(Charsets.UTF_8), concat(proof, srvIdPk))),
+                        )
+                    }
+                    sendJsonFrame(output, authDoc)
+
+                    val ack = recvJsonFrame(input)
+                    if (!ack.optBoolean("ok", false)) {
+                        throw SecurityException("Server denied auth: ${ack.optString("error", "unknown")}")
+                    }
+
+                    if (connectionGen.get() != gen) {
+                        try {
+                            candidate.close()
+                        } catch (_: Exception) {
+                        }
+                        return@execute
+                    }
+
+                    val resolvedName = serverHello.optString("name", "Linux Desktop")
+                    val resolvedOs = serverHello.optString("os", "linux")
+                    store.upsertPeer(
+                        TrustedPeer(
+                            deviceId = srvDeviceId,
+                            name = resolvedName,
+                            os = resolvedOs,
+                            spkiB64 = BridgeCrypto.b64e(srvIdPk),
+                            lastHost = host,
+                            lastPort = port,
+                        ),
+                    )
+
+                    synchronized(sendLock) {
+                        if (connectionGen.get() != gen) {
+                            try {
+                                candidate.close()
+                            } catch (_: Exception) {
+                            }
+                            return@execute
+                        }
+                        cipher = SessionCipher.fromHandshake(shared, salt, isInitiator = true, infoPrefix = alpn)
+                        socket = candidate
+                        outputStream = output
+                        peerDeviceId = srvDeviceId
+                        peerName = resolvedName
+                        sasCode = sas
+                        sessionId = ack.optString("session_id", "")
+                        running.set(true)
+                    }
+
+                    updateState(SessionState.CONNECTED, "$host:$port")
+                    listener.onLog("Connected to $resolvedName (SAS $sas)")
+                    sendHello()
+                    readLoop(gen, candidate, input)
+                    return@execute
+                } catch (sec: SecurityException) {
+                    // Never fall back to another endpoint after a cryptographic/auth failure.
+                    try {
+                        sock?.close()
+                    } catch (_: Exception) {
+                    }
+                    lastError = sec
+                    break
+                } catch (exc: Exception) {
+                    try {
+                        sock?.close()
+                    } catch (_: Exception) {
+                    }
+                    lastError = exc
+                    if (endpoints.size > 1 && connectionGen.get() == gen) {
+                        listener.onLog("Endpoint $host:$port failed (${exc.message}); trying next...")
                     }
                 }
+            }
 
-                val shared = eph.deriveSharedSecret(srvEphPk)
-                val salt = concat(clientNonce, srvNonce)
-                val sas = BridgeCrypto.computeSasCode(shared, eph.publicSpkiDer(), srvEphPk)
-
-                val cliSig = identity.sign(transcript)
-                val authDoc = JSONObject().apply {
-                    put("sig", BridgeCrypto.b64e(cliSig))
-                }
-                if (pairingToken != null) {
-                    val proof = BridgeCrypto.hkdfSha256(shared, salt, "pair-token-proof".toByteArray(Charsets.UTF_8), 32)
-                    authDoc.put("pair_mac", BridgeCrypto.b64e(BridgeCrypto.hmacSha256(pairingToken, concat(proof, srvIdPk))))
-                } else if (pairingPin != null) {
-                    val proof = BridgeCrypto.hkdfSha256(shared, salt, "pair-pin-proof".toByteArray(Charsets.UTF_8), 32)
-                    authDoc.put(
-                        "pin_mac",
-                        BridgeCrypto.b64e(BridgeCrypto.hmacSha256(pairingPin.toByteArray(Charsets.UTF_8), concat(proof, srvIdPk))),
-                    )
-                }
-                sendJsonFrame(output, authDoc)
-
-                val ack = recvJsonFrame(input)
-                if (!ack.optBoolean("ok", false)) {
-                    throw SecurityException("Server denied auth: ${ack.optString("error", "unknown")}")
-                }
-
-                val resolvedName = serverHello.optString("name", "Linux Desktop")
-                val resolvedOs = serverHello.optString("os", "linux")
-                store.upsertPeer(
-                    TrustedPeer(
-                        deviceId = srvDeviceId,
-                        name = resolvedName,
-                        os = resolvedOs,
-                        spkiB64 = BridgeCrypto.b64e(srvIdPk),
-                        lastHost = host,
-                        lastPort = port,
-                    ),
-                )
-
-                cipher = SessionCipher.fromHandshake(shared, salt, isInitiator = true, infoPrefix = alpn)
-                socket = sock
-                outputStream = output
-                peerDeviceId = srvDeviceId
-                peerName = resolvedName
-                sasCode = sas
-                sessionId = ack.optString("session_id", "")
-                running.set(true)
-
-                updateState(SessionState.CONNECTED, "$host:$port")
-                listener.onLog("Connected to $resolvedName (SAS $sas)")
-                sendHello()
-                readLoop(input)
-            } catch (exc: Exception) {
-                listener.onLog("Connection failed: ${exc.message}")
-                disconnect("error")
-                updateState(SessionState.ERROR, exc.message ?: "connection_failed")
+            if (connectionGen.get() == gen) {
+                val msg = lastError?.message ?: "connection_failed"
+                listener.onLog("Connection failed: $msg")
+                disconnectForGeneration(gen, "error")
+                updateState(SessionState.ERROR, msg)
             }
         }
     }
 
-    private fun readLoop(input: InputStream) {
+    private fun readLoop(gen: Long, expectedSocket: Socket, input: InputStream) {
         var reason = "closed"
         try {
-            while (running.get()) {
-                val activeCipher = cipher ?: break
+            while (running.get() && connectionGen.get() == gen && socket === expectedSocket) {
+                val activeCipher = synchronized(sendLock) { cipher } ?: break
                 val sealed = BridgeProtocol.readFrame(input)
                 val plain = activeCipher.open(sealed)
                 val env = Envelope.fromBytes(plain)
@@ -322,19 +417,19 @@ class BridgeClient(
         } catch (_: EOFException) {
             reason = "peer_disconnected"
         } catch (exc: Exception) {
-            if (running.get()) {
+            if (running.get() && connectionGen.get() == gen) {
                 reason = "error:${exc.message}"
                 listener.onLog("Read loop ended: ${exc.message}")
             }
         } finally {
-            disconnect(reason)
+            disconnectForGeneration(gen, reason)
         }
     }
 
     fun send(env: Envelope) {
-        val activeCipher = cipher ?: throw IllegalStateException("Not connected")
-        val out = outputStream ?: throw IllegalStateException("Not connected")
         synchronized(sendLock) {
+            val activeCipher = cipher ?: throw IllegalStateException("Not connected")
+            val out = outputStream ?: throw IllegalStateException("Not connected")
             if (env.messageId == 0L) {
                 env.messageId = msgIdCounter.incrementAndGet()
             }
@@ -451,26 +546,53 @@ class BridgeClient(
             } catch (_: Exception) {
                 // Local unpair must always succeed even if peer is offline.
             } finally {
-                if (currentPeer.isNotEmpty()) {
-                    store.removePeer(currentPeer)
-                }
-                peerDeviceId = ""
-                peerName = ""
-                sasCode = ""
-                disconnect("unpaired")
-                updateState(SessionState.UNPAIRED, "Unpaired")
-                listener.onLog("Peer unpaired and local trust cleared.")
+                clearLocalTrustAndDisconnect(currentPeer, "Peer unpaired and local trust cleared.")
             }
         }
     }
 
+    /** Clears local trust & disconnects when the remote peer initiated `core.unpair` (no echo). */
+    fun handleInboundUnpair() {
+        val currentPeer = peerDeviceId.ifBlank { store.getPrimaryPeer()?.deviceId ?: "" }
+        executor.execute {
+            clearLocalTrustAndDisconnect(currentPeer, "Desktop unpaired; local trust cleared.")
+        }
+    }
+
+    private fun clearLocalTrustAndDisconnect(currentPeer: String, logMessage: String) {
+        if (currentPeer.isNotEmpty()) {
+            store.removePeer(currentPeer)
+        }
+        peerDeviceId = ""
+        peerName = ""
+        sasCode = ""
+        connectionGen.incrementAndGet()
+        disconnectCurrentLockedOrNull("unpaired")
+        updateState(SessionState.UNPAIRED, "Unpaired")
+        listener.onLog(logMessage)
+    }
+
     fun disconnect(reason: String = "local_close") {
-        val wasRunning = running.getAndSet(false)
-        cipher = null
-        outputStream = null
-        pendingPings.clear()
-        val sock = socket
-        socket = null
+        connectionGen.incrementAndGet()
+        disconnectCurrentLockedOrNull(reason)
+    }
+
+    private fun disconnectForGeneration(gen: Long, reason: String) {
+        if (connectionGen.get() != gen) return
+        disconnectCurrentLockedOrNull(reason)
+    }
+
+    private fun disconnectCurrentLockedOrNull(reason: String) {
+        val sock: Socket?
+        val wasRunning: Boolean
+        synchronized(sendLock) {
+            wasRunning = running.getAndSet(false)
+            cipher = null
+            outputStream = null
+            pendingPings.clear()
+            sock = socket
+            socket = null
+        }
         if (sock != null) {
             try {
                 sock.close()
@@ -564,23 +686,29 @@ class NsdDiscovery(
             return
         }
         resolving = true
-        mgr.resolveService(
-            next,
-            object : NsdManager.ResolveListener {
-                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                    synchronized(lock) { resolveNextLocked() }
-                }
-
-                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                    val host = serviceInfo.host?.hostAddress ?: ""
-                    val port = serviceInfo.port
-                    if (host.isNotEmpty() && port > 0) {
-                        onDesktopFound(DiscoveredDesktop(serviceInfo.serviceName, host, port))
+        try {
+            mgr.resolveService(
+                next,
+                object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                        synchronized(lock) { resolveNextLocked() }
                     }
-                    synchronized(lock) { resolveNextLocked() }
-                }
-            },
-        )
+
+                    override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                        val host = serviceInfo.host?.hostAddress ?: ""
+                        val port = serviceInfo.port
+                        if (host.isNotEmpty() && port > 0) {
+                            onDesktopFound(DiscoveredDesktop(serviceInfo.serviceName, host, port))
+                        }
+                        synchronized(lock) { resolveNextLocked() }
+                    }
+                },
+            )
+        } catch (exc: Exception) {
+            onLog("LAN resolve error: ${exc.message}")
+            resolving = false
+            resolveNextLocked()
+        }
     }
 
     fun stop() {

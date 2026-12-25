@@ -22,22 +22,31 @@ class ShareEntryActivity : AppCompatActivity() {
             val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT) ?: ""
             val streamUri = readStreamUri(intent)
 
-            val payloadText = when {
-                !sharedText.isNullOrBlank() -> sharedText
-                streamUri != null -> describeSharedStream(streamUri, intent.type ?: "*/*")
-                else -> null
-            }
-
-            if (payloadText != null) {
-                val svcIntent = Intent(this, BridgeCompanionService::class.java).apply {
-                    action = BridgeCompanionService.ACTION_SHARE_TEXT
-                    putExtra(BridgeCompanionService.EXTRA_TEXT, payloadText)
-                    putExtra(BridgeCompanionService.EXTRA_TITLE, subject)
+            when {
+                !sharedText.isNullOrBlank() -> {
+                    val svcIntent = Intent(this, BridgeCompanionService::class.java).apply {
+                        action = BridgeCompanionService.ACTION_SHARE_TEXT
+                        putExtra(BridgeCompanionService.EXTRA_TEXT, sharedText)
+                        putExtra(BridgeCompanionService.EXTRA_TITLE, subject)
+                    }
+                    startForegroundService(svcIntent)
+                    Toast.makeText(this, "Sent to BridgeLink", Toast.LENGTH_SHORT).show()
                 }
-                startForegroundService(svcIntent)
-                Toast.makeText(this, "Sent to BridgeLink", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this, "Nothing shareable found", Toast.LENGTH_SHORT).show()
+                streamUri != null -> {
+                    val (displayName, sizeBytes) = queryStreamMetadata(streamUri)
+                    val mimeType = intent.type ?: "*/*"
+                    val svcIntent = Intent(this, BridgeCompanionService::class.java).apply {
+                        action = BridgeCompanionService.ACTION_SHARE_FILE_META
+                        putExtra(BridgeCompanionService.EXTRA_FILENAME, displayName)
+                        putExtra(BridgeCompanionService.EXTRA_MIME_TYPE, mimeType)
+                        putExtra(BridgeCompanionService.EXTRA_TOTAL_BYTES, sizeBytes.coerceAtLeast(0L))
+                    }
+                    startForegroundService(svcIntent)
+                    Toast.makeText(this, "Shared file info to BridgeLink", Toast.LENGTH_SHORT).show()
+                }
+                else -> {
+                    Toast.makeText(this, "Nothing shareable found", Toast.LENGTH_SHORT).show()
+                }
             }
         }
         finish()
@@ -52,9 +61,9 @@ class ShareEntryActivity : AppCompatActivity() {
         }
     }
 
-    private fun describeSharedStream(uri: Uri, mimeType: String): String {
+    private fun queryStreamMetadata(uri: Uri): Pair<String, Long> {
         var displayName = uri.lastPathSegment ?: "shared_file"
-        var sizeBytes = -1L
+        var sizeBytes = 0L
         try {
             contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
@@ -66,7 +75,6 @@ class ShareEntryActivity : AppCompatActivity() {
             }
         } catch (_: Exception) {
         }
-        val sizePart = if (sizeBytes >= 0) "$sizeBytes bytes" else "unknown size"
-        return "Shared file: $displayName ($mimeType, $sizePart)"
+        return displayName to sizeBytes
     }
 }

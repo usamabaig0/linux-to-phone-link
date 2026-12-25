@@ -57,6 +57,11 @@ class BridgeStore(context: Context) {
     private val keyAlias = "bridgelink_master_key_v1"
 
     private var cachedRoot: JSONObject? = null
+    @Volatile
+    private var readOnlyFallback: Boolean = false
+    @Volatile
+    var storeLoadError: String? = null
+        private set
 
     private fun getOrCreateMasterKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -77,6 +82,9 @@ class BridgeStore(context: Context) {
     }
 
     private fun encryptAndWrite(root: JSONObject) {
+        if (readOnlyFallback) {
+            throw IllegalStateException("Store is locked read-only to preserve unreadable encrypted data: ${storeLoadError ?: "decrypt_failed"}")
+        }
         val key = getOrCreateMasterKey()
         val plaintext = root.toString().toByteArray(Charsets.UTF_8)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -115,7 +123,7 @@ class BridgeStore(context: Context) {
             val buf = ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN)
             val ivLen = buf.int
             if (ivLen !in 12..32 || raw.size < 4 + ivLen + 16) {
-                throw IllegalStateException("Corrupt encrypted store")
+                throw IllegalStateException("Corrupt encrypted store header")
             }
             val iv = ByteArray(ivLen).also { buf.get(it) }
             val ct = ByteArray(buf.remaining()).also { buf.get(it) }
@@ -123,12 +131,21 @@ class BridgeStore(context: Context) {
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateMasterKey(), GCMParameterSpec(128, iv))
             val json = String(cipher.doFinal(ct), Charsets.UTF_8)
             JSONObject(json).also { cachedRoot = it }
-        } catch (_: Exception) {
+        } catch (exc: Exception) {
+            // Preserve the existing encrypted file intact; switch to read-only in-memory fallback
+            // so a transient Keystore or corruption error never silently wipes user keys/peers.
+            readOnlyFallback = true
+            storeLoadError = exc.message ?: exc.javaClass.simpleName
             JSONObject().also { cachedRoot = it }
         }
     }
 
     private fun persist(root: JSONObject) {
+        if (readOnlyFallback) {
+            // Keep existing encrypted file untouched and do not claim persistence succeeded.
+            cachedRoot = root
+            return
+        }
         cachedRoot = root
         encryptAndWrite(root)
     }

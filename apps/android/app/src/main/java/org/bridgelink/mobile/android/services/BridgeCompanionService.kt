@@ -15,7 +15,9 @@ import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -51,6 +53,7 @@ class BridgeCompanionService : Service(), BridgeClientListener {
         fun onLogLine(line: String)
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val binder = LocalBinder()
     private val uiCallbacks = CopyOnWriteArrayList<UiCallback>()
     private val recentLogs = ArrayDeque<String>()
@@ -96,7 +99,17 @@ class BridgeCompanionService : Service(), BridgeClientListener {
         } else {
             0
         }
-        ServiceCompat.startForeground(this, NOTIF_ID, buildForegroundNotification("Offline"), fgsType)
+        try {
+            ServiceCompat.startForeground(this, NOTIF_ID, buildForegroundNotification("Offline"), fgsType)
+        } catch (exc: SecurityException) {
+            onLog("Foreground service start denied: ${exc.message}")
+        } catch (exc: IllegalStateException) {
+            onLog("Foreground service start deferred: ${exc.message}")
+        }
+
+        store.storeLoadError?.let { err ->
+            onLog("WARNING: Encrypted store unreadable ($err); preserved read-only.")
+        }
 
         val filter = IntentFilter().apply {
             addAction(ACTION_NOTIF_POSTED)
@@ -139,6 +152,12 @@ class BridgeCompanionService : Service(), BridgeClientListener {
                 val text = intent.getStringExtra(EXTRA_TEXT) ?: ""
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: ""
                 if (text.isNotBlank()) shareTextOrUrl(text, title)
+            }
+            ACTION_SHARE_FILE_META -> {
+                val filename = intent.getStringExtra(EXTRA_FILENAME) ?: "shared_file"
+                val mimeType = intent.getStringExtra(EXTRA_MIME_TYPE) ?: "application/octet-stream"
+                val totalBytes = intent.getLongExtra(EXTRA_TOTAL_BYTES, 0L)
+                shareFileMetadata(filename, mimeType, totalBytes)
             }
         }
         return START_STICKY
@@ -196,6 +215,30 @@ class BridgeCompanionService : Service(), BridgeClientListener {
             store.recordClipboard(trimmed, System.currentTimeMillis())
             onLog("Sent text to desktop clipboard.")
         }
+    }
+
+    fun shareFileMetadata(filename: String, mimeType: String, totalBytes: Long) {
+        if (client.state != SessionState.CONNECTED) {
+            onLog("Cannot share file metadata while disconnected.")
+            return
+        }
+        val safeName = filename.replace('/', '_').replace('\\', '_').replace("..", "_").ifBlank { "shared_file" }
+        val transferId = java.util.UUID.randomUUID().toString()
+        client.sendAsync(
+            Envelope(
+                type = EnvelopeType.REQUEST,
+                domain = FeatureDomain.FILE_TRANSFER,
+                command = "transfer.meta",
+                payload = JSONObject().apply {
+                    put("transfer_id", transferId)
+                    put("direction", "send")
+                    put("filename", safeName)
+                    put("mime_type", mimeType)
+                    put("total_bytes", totalBytes.coerceAtLeast(0L))
+                },
+            ),
+        )
+        onLog("Shared file metadata: $safeName ($totalBytes bytes)")
     }
 
     private fun handleLocalNotifPosted(intent: Intent) {
@@ -313,10 +356,16 @@ class BridgeCompanionService : Service(), BridgeClientListener {
                 }
                 val text = payload.optString("text", "")
                 if (text.isNotEmpty()) {
-                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("BridgeLink", text))
-                    store.recordClipboard(text, System.currentTimeMillis())
-                    onLog("Clipboard updated from desktop (${text.length} chars).")
+                    mainHandler.post {
+                        try {
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("BridgeLink", text))
+                            store.recordClipboard(text, System.currentTimeMillis())
+                            onLog("Clipboard updated from desktop (${text.length} chars).")
+                        } catch (exc: Exception) {
+                            onLog("Clipboard write failed: ${exc.message}")
+                        }
+                    }
                 }
             }
             envelope.domain == FeatureDomain.REMOTE_CONTROL && cmd == "control.command" -> {
@@ -335,7 +384,7 @@ class BridgeCompanionService : Service(), BridgeClientListener {
             }
             envelope.domain == FeatureDomain.CORE && cmd == "core.unpair" -> {
                 onLog("Desktop requested unpair.")
-                client.sendUnpair()
+                client.handleInboundUnpair()
             }
         }
     }
@@ -430,10 +479,14 @@ class BridgeCompanionService : Service(), BridgeClientListener {
         const val ACTION_RECONNECT = "org.bridgelink.mobile.android.RECONNECT"
         const val ACTION_PAIR_URI = "org.bridgelink.mobile.android.PAIR_URI"
         const val ACTION_SHARE_TEXT = "org.bridgelink.mobile.android.SHARE_TEXT"
+        const val ACTION_SHARE_FILE_META = "org.bridgelink.mobile.android.SHARE_FILE_META"
 
         const val EXTRA_URI = "extra_uri"
         const val EXTRA_TEXT = "extra_text"
         const val EXTRA_TITLE = "extra_title"
+        const val EXTRA_FILENAME = "extra_filename"
+        const val EXTRA_MIME_TYPE = "extra_mime_type"
+        const val EXTRA_TOTAL_BYTES = "extra_total_bytes"
 
         @Volatile
         var lastConnectedState: Boolean = false

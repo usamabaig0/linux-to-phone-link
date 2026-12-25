@@ -52,6 +52,8 @@ class BridgeNotificationListener : NotificationListenerService() {
         if (pkg == packageName || sbn.isOngoing) return
         val notif = sbn.notification ?: return
         if (notif.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        if (notif.flags and Notification.FLAG_ONGOING_EVENT != 0) return
+        if (notif.visibility == Notification.VISIBILITY_SECRET) return
 
         val extras = notif.extras
         val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
