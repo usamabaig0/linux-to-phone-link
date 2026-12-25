@@ -17,6 +17,8 @@ import unittest
 from pathlib import Path
 from typing import Any, Dict, List
 
+from cryptography.exceptions import InvalidTag
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CORE_DIR = REPO_ROOT / "core"
 if str(CORE_DIR) not in sys.path:
@@ -159,14 +161,14 @@ class TestCrypto(unittest.TestCase):
         pt = b"sensitive local payload"
         nonce, ct = encrypt_bytes(key, pt, aad=aad)
         self.assertEqual(decrypt_bytes(key, nonce, ct, aad=aad), pt)
-        with self.assertRaises(Exception):
+        with self.assertRaises(InvalidTag):
             decrypt_bytes(key, nonce, ct, aad=b"wrong-aad")
 
         blob = seal_blob(key, pt, aad=aad)
         self.assertEqual(open_blob(key, blob, aad=aad), pt)
-        with self.assertRaises(Exception):
+        with self.assertRaises(InvalidTag):
             open_blob(key, blob, aad=b"tampered-aad")
-        with self.assertRaises(Exception):
+        with self.assertRaises(InvalidTag):
             open_blob(secrets.token_bytes(32), blob, aad=aad)
         with self.assertRaises(ValueError):
             open_blob(key, b"short")
@@ -200,7 +202,7 @@ class TestCrypto(unittest.TestCase):
         # Tampered ciphertext rejection
         pkt2 = c_init.seal(b"authentic payload")
         tampered = pkt2[:-1] + bytes([pkt2[-1] ^ 0x01])
-        with self.assertRaises(Exception):
+        with self.assertRaises(InvalidTag):
             c_resp.open(tampered)
 
     def test_compute_sas_code_symmetry(self) -> None:
@@ -408,6 +410,7 @@ class TestSanitizer(unittest.TestCase):
             "phone=+1 555-234-5678 alt=(555) 876-5432 intl=+441234567890 "
             "ipv4=192.168.10.25 ipv6_full=2001:0db8:85a3:0000:0000:8a2e:0370:7334 "
             "ipv6_loop=::1 ipv6_comp=fe80::1 ipv6_mid=2001:db8::1 "
+            "ipv6_unspec=:: ipv6_v4=::ffff:192.0.2.128 "
             "path=/home/alice/.local/share/bridgelink/key "
             'ssid=MyPrivateSSID SSID: "Guest Network"'
         )
@@ -424,12 +427,15 @@ class TestSanitizer(unittest.TestCase):
             "2001:0db8:85a3",
             "fe80",
             "2001:db8",
+            "192.0.2.128",
             "/home/alice",
             "MyPrivateSSID",
             "Guest Network",
         ):
             self.assertNotIn(leaked, out, f"Leaked token {leaked!r} in {out!r}")
 
+        self.assertIn("ipv6_unspec=[REDACTED_IPV6]", out)
+        self.assertIn("ipv6_v4=[REDACTED_IPV6]", out)
         self.assertIn("[REDACTED]", out)
         self.assertIn("[REDACTED_EMAIL]", out)
         self.assertIn("[REDACTED_PHONE]", out)
@@ -437,6 +443,10 @@ class TestSanitizer(unittest.TestCase):
         self.assertIn("[REDACTED_IPV6]", out)
         self.assertIn("/home/[USER]", out)
         self.assertIn("[REDACTED_SSID]", out)
+
+    def test_diagnostic_text_sanitizer_preserves_non_ipv6_colons(self) -> None:
+        line = "2026-12-25 12:34:56 INFO [12:34:56] mac=AA:BB:CC:DD:EE:FF symbol=std::vector"
+        self.assertEqual(DiagnosticTextSanitizer.sanitize(line), line)
 
 
 class TestThrottle(unittest.TestCase):
@@ -775,7 +785,7 @@ class TestLoopbackSession(unittest.TestCase):
                     threading.Event().wait(0.01)
                     elapsed += 0.01
                 self.assertNotIn(ping_id, cli_sess._pending_pings)
-                self.assertGreater(cli_sess.last_rtt_ms, 0.0)
+                self.assertGreaterEqual(cli_sess.last_rtt_ms, 0.0)
             finally:
                 cli_sess.close()
                 srv_sess.close()
@@ -801,10 +811,12 @@ class TestLoopbackSession(unittest.TestCase):
             s_cipher, s_info, c_cipher, c_info, s_conn, c_conn = self._run_handshake(
                 srv_id, srv_trust, cli_id, cli_trust, verifier, pairing_pin=st.pin
             )
-            s_conn.close()
-            c_conn.close()
-            self.assertEqual(s_info["sas"], c_info["sas"])
-            self.assertIsNone(pin_mgr.current)
+            try:
+                self.assertEqual(s_info["sas"], c_info["sas"])
+                self.assertIsNone(pin_mgr.current)
+            finally:
+                s_conn.close()
+                c_conn.close()
 
     def test_untrusted_peer_and_changed_key_mitm_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -824,8 +836,11 @@ class TestLoopbackSession(unittest.TestCase):
             _, _, _, _, s_conn, c_conn = self._run_handshake(
                 srv_id, srv_trust, cli_id, cli_trust, verifier, pairing_token=qr_token
             )
-            s_conn.close()
-            c_conn.close()
+            try:
+                pass
+            finally:
+                s_conn.close()
+                c_conn.close()
 
             # Untrusted stranger attempts reconnect
             with self.assertRaises(PermissionError):

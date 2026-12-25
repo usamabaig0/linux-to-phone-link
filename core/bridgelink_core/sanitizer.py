@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
+from typing import Callable, Tuple, Union
 
-_PATTERNS = [
+Replacement = Union[str, Callable[[re.Match[str]], str]]
+
+
+def _redact_ipv6(match: re.Match[str]) -> str:
+    candidate = match.group(0)
+    try:
+        ipaddress.IPv6Address(candidate)
+    except ValueError:
+        return candidate
+    return "[REDACTED_IPV6]"
+
+
+_PATTERNS: list[Tuple[re.Pattern[str], Replacement]] = [
     # Key/value secrets (passphrase, password, token, secret, authorization)
     (
         re.compile(
@@ -28,19 +42,19 @@ _PATTERNS = [
         re.compile(r"(?<!\w)(?:\+?\d{1,3}[\s.\-]?)?(?:\(?\d{3}\)?[\s.\-])\d{3}[\s.\-]\d{4}(?!\w)|\+\d{8,15}"),
         "[REDACTED_PHONE]",
     ),
+    # IPv6 addresses (full, compressed, and IPv4-mapped per RFC 4291; runs before IPv4)
+    (
+        re.compile(
+            r"(?<![:\w])(?:[0-9a-fA-F]{0,4}:){2,7}"
+            r"(?:(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)|[0-9a-fA-F]{0,4})"
+            r"(?![:\w]|\.\d)"
+        ),
+        _redact_ipv6,
+    ),
     # IPv4 addresses
     (
         re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"),
         "[REDACTED_IP]",
-    ),
-    # IPv6 addresses (full/compressed)
-    (
-        re.compile(
-            r"(?i)(?:(?<![:\w])(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?(?![:\w])"
-            r"|(?<![:\w])::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4}\b"
-            r"|\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b)"
-        ),
-        "[REDACTED_IPV6]",
     ),
     # User home paths
     (
