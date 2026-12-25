@@ -1,15 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "brand": {
-    "app_name": "BridgeLink",
-    "short_name": "BridgeLink",
-    "companion_mobile_name": "BridgeLink Companion",
-    "publisher_name": "BridgeLink Project",
+    "app_name": "Linux to Phone Link",
+    "short_name": "Linux to Phone Link",
+    "companion_mobile_name": "Link to Linux",
+    "publisher_name": "Link to Linux Project",
     "publisher_domain": "bridgelink.org",
     "support_email": "support@bridgelink.org",
     "website_url": "https://bridgelink.org",
     "privacy_policy_url": "https://bridgelink.org/privacy",
-    "tagline": "Private, local-first Linux and Android companion"
+    "tagline": "Private, local-first companion connecting Linux to Phone Link and Link to Linux"
   },
   "identifiers": {
     "reverse_dns_prefix": "org.bridgelink",
@@ -40,11 +40,13 @@
     "log_prefix": "bridgelink"
   },
   "theme": {
-    "primary_accent_hex": "#0EA5E9",
-    "primary_accent_dark_hex": "#38BDF8",
+    "primary_accent_hex": "#06B6D4",
+    "primary_accent_dark_hex": "#34D399",
     "surface_light_hex": "#F8FAFC",
-    "surface_dark_hex": "#0F172A",
+    "surface_dark_hex": "#0B1220",
     "icon_master_svg": "brand/icon_master.svg",
+    "icon_master_png": "brand/linux_to_phone_link_512.png",
+    "mobile_icon_master_png": "brand/link_to_linux_512.png",
     "tray_icon_monochrome_svg": "brand/tray_icon.svg"
   },
   "cloud_and_relay": {

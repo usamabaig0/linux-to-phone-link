@@ -304,7 +304,7 @@ class MainActivity : AppCompatActivity(), BridgeCompanionService.UiCallback {
             .setMessage(
                 "Endpoint: $endpointsSummary\n" +
                     "Key fingerprint: $fingerprint\n\n" +
-                    "Only pair with a Linux desktop you trust and control.",
+                    "Only pair with a Linux to Phone Link desktop you trust and control.",
             )
             .setPositiveButton("Pair") { _, _ -> handlePairingUri(uriStr) }
             .setNegativeButton("Cancel") { _, _ -> appendLog("Cancelled deep-link pairing.") }

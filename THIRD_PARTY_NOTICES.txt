@@ -1,7 +1,7 @@
-BridgeLink Third-Party Open Source Notices
-==========================================
+Linux to Phone Link / Link to Linux — Third-Party Open Source Notices
+=====================================================================
 
-BridgeLink uses only standard open-source libraries and OS-provided frameworks:
+Linux to Phone Link (Linux desktop) and Link to Linux (Android companion) use only standard open-source libraries and OS-provided frameworks:
 
 Linux Runtime & Build Dependencies:
 - Python 3 (PSF License)

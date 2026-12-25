@@ -1,6 +1,6 @@
-# BridgeLink — Architecture Overview
+# Linux to Phone Link & Link to Linux — Architecture Overview
 
-BridgeLink is a clean-room, local-first **Linux + Android** device companion suite built around a unified, brand-configurable core. Zero cloud account is required, and all peer traffic is end-to-end encrypted.
+**Linux to Phone Link** (Linux desktop) and **Link to Linux** (Android companion) form a clean-room, local-first device companion suite built around a unified, brand-configurable core (internal protocol slug: `bridgelink`). Zero cloud account is required, and all peer traffic is end-to-end encrypted.
 
 ## 7-Layer Design
 
@@ -24,7 +24,7 @@ BridgeLink is a clean-room, local-first **Linux + Android** device companion sui
 ## Directory Layout
 
 - `brand_config.json` — Single source of truth for name, IDs, URIs, UUIDs, theme, and feature flags.
-- `brand/` — Original vector icons (`icon_master.svg`, `tray_icon.svg`).
+- `brand/` — Clean-room flagship PNG icon sets (`linux_to_phone_link_*.png`, `link_to_linux_*.png`) and vector SVG fallbacks (`icon_master.svg`, `tray_icon.svg`).
 - `proto/companion/v1/` — Canonical Protocol Buffers v3 schemas.
 - `core/bridgelink_core/` — Pure core library (config, crypto, pairing, protocol, storage, sanitizer, throttle, paths, transfer).
 - `adapters/linux/bridgelink_linux/` — Thin Linux system adapters + daemon service.

@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=BridgeLink
-GenericName=Phone Companion
-Comment=Private, local-first Linux and Android companion
+Name=Linux to Phone Link
+GenericName=Android Companion
+Comment=Connect your Android phone running Link to Linux to your Linux desktop
 Exec=bridgelink-desktop %u
 Icon=org.bridgelink.desktop.linux
 Terminal=false

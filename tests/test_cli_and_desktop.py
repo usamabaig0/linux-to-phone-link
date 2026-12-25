@@ -322,6 +322,11 @@ class TestPackagingAndDesktop(unittest.TestCase):
             ".local/bin/bridgelink-daemon",
             ".local/bin/bridgelink-cli",
             ".local/bin/bridgelink-desktop",
+            "icons/hicolor/48x48/apps/org.bridgelink.desktop.linux.png",
+            "icons/hicolor/64x64/apps/org.bridgelink.desktop.linux.png",
+            "icons/hicolor/128x128/apps/org.bridgelink.desktop.linux.png",
+            "icons/hicolor/256x256/apps/org.bridgelink.desktop.linux.png",
+            "icons/hicolor/512x512/apps/org.bridgelink.desktop.linux.png",
             "icons/hicolor/scalable/apps/org.bridgelink.desktop.linux.svg",
             "applications/org.bridgelink.desktop.linux.desktop",
             "systemd/user/bridgelink-daemon.service",
@@ -336,6 +341,8 @@ class TestPackagingAndDesktop(unittest.TestCase):
         self.assertIn("Desktop Entry", dp.sections())
         de = dp["Desktop Entry"]
         self.assertEqual(de["Type"], "Application")
+        self.assertEqual(de["Name"], "Linux to Phone Link")
+        self.assertEqual(de["GenericName"], "Android Companion")
         self.assertEqual(de["Icon"], "org.bridgelink.desktop.linux")
         self.assertIn("Network", de["Categories"])
         self.assertIn("Utility", de["Categories"])
@@ -370,8 +377,11 @@ class TestPackagingAndDesktop(unittest.TestCase):
         ]
         for path in files_to_scan:
             low = path.read_text(encoding="utf-8").lower()
+            # Permit the explicit user-chosen app name "Linux to Phone Link" while
+            # still rejecting standalone third-party brand labels anywhere else.
+            scrubbed = low.replace("linux to phone link", "")
             for label in _FORBIDDEN_BRAND_SUBSTRINGS:
-                self.assertNotIn(label, low, f"Forbidden label found in {path}")
+                self.assertNotIn(label, scrubbed, f"Forbidden label found in {path}")
 
     def test_py_compile_and_gtk_module_import(self) -> None:
         py_files = [
@@ -429,6 +439,8 @@ class TestPackagingAndDesktop(unittest.TestCase):
             for rel in (
                 "brand_config.json",
                 "brand/icon_master.svg",
+                "brand/linux_to_phone_link_512.png",
+                "brand/link_to_linux_512.png",
                 "core/bridgelink_core/config.py",
                 "adapters/linux/bridgelink_linux/daemon.py",
                 "apps/linux/bridgelink-cli",
@@ -451,6 +463,7 @@ class TestPackagingAndDesktop(unittest.TestCase):
             )
             self.assertEqual(cli_help.returncode, 0, cli_help.stderr)
             self.assertIn("bridgelink-cli", cli_help.stdout)
+            self.assertIn("Linux to Phone Link CLI", cli_help.stdout)
 
     def test_gtk_window_constructs_under_xvfb(self) -> None:
         script = (
@@ -460,6 +473,7 @@ class TestPackagingAndDesktop(unittest.TestCase):
             "from bridgelink_desktop.app import BridgeLinkWindow; "
             "w = BridgeLinkWindow(runtime_dir='/tmp/bl-nonexistent-test', poll_enabled=False); "
             "assert GLib.get_prgname() == 'org.bridgelink.desktop.linux', f'prgname={GLib.get_prgname()}'; "
+            "assert w.get_title() == 'Linux to Phone Link', f'title={w.get_title()}'; "
             "w.show_all(); "
             "w.ov_battery_val.set_text('88%'); "
             "w.ov_wifi_val.set_text('Connected'); "

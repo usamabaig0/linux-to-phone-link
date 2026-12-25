@@ -1,8 +1,8 @@
-# BridgeLink
+# Linux to Phone Link & Link to Linux
 
-**Private, local-first Linux + Android phone-to-desktop companion suite.**
+**Private, local-first companion suite connecting `Linux to Phone Link` (Linux desktop) and `Link to Linux` (Android).**
 
-Pair your Android phone and Linux desktop directly over your local network with end-to-end encryption — no mandatory cloud accounts, no vendor lock-in, and full control from a single `brand_config.json`.
+Pair your Android phone running **Link to Linux** with your Linux desktop running **Linux to Phone Link** directly over your local network with end-to-end encryption — no mandatory cloud accounts, no vendor lock-in, and full control from a single `brand_config.json`. (Wire protocol/package slug remains `bridgelink` for compatibility.)
 
 ## Features
 
@@ -38,7 +38,7 @@ python3 apps/linux/bridgelink-cli pair-info
 
 ## Quick Start (Android)
 
-The Android companion app (`org.bridgelink.mobile.android`) is located in `apps/android/`.
+The Android companion app **Link to Linux** (`org.bridgelink.mobile.android`) is located in `apps/android/`.
 
 ```bash
 cd apps/android
@@ -47,9 +47,13 @@ cd apps/android
 
 The built APK is written to `apps/android/app/build/outputs/apk/release/app-release.apk`.
 
-## Rebranding
+## Branding & Icons
 
 Edit `brand_config.json` to customize the app name, package IDs, URI scheme, UUIDs, colors, and default feature flags.
+
+Clean-room flagship icons are stored in `brand/`:
+- Desktop (`Linux to Phone Link`): `brand/linux_to_phone_link_{1024,512,256,128,64,48}.png`
+- Android (`Link to Linux`): `brand/link_to_linux_{1024,512,256,128,64,48}.png` (and Android mipmap/adaptive icon drawables in `apps/android/app/src/main/res/`)
 
 ## License
 

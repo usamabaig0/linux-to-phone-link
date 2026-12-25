@@ -11,7 +11,7 @@ import org.bridgelink.mobile.android.services.BridgeCompanionService
 
 /**
  * Handles Android `ACTION_SEND` share sheet targets (`text/plain`, `image/*`, `*/*`)
- * and forwards URLs, text, or shared file metadata to the active BridgeLink session.
+ * and forwards URLs, text, or shared file metadata to the active Link to Linux session.
  */
 class ShareEntryActivity : AppCompatActivity() {
 
@@ -30,7 +30,7 @@ class ShareEntryActivity : AppCompatActivity() {
                         putExtra(BridgeCompanionService.EXTRA_TITLE, subject)
                     }
                     startForegroundService(svcIntent)
-                    Toast.makeText(this, "Sent to BridgeLink", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Sent to Link to Linux", Toast.LENGTH_SHORT).show()
                 }
                 streamUri != null -> {
                     val (displayName, sizeBytes) = queryStreamMetadata(streamUri)
@@ -42,7 +42,7 @@ class ShareEntryActivity : AppCompatActivity() {
                         putExtra(BridgeCompanionService.EXTRA_TOTAL_BYTES, sizeBytes.coerceAtLeast(0L))
                     }
                     startForegroundService(svcIntent)
-                    Toast.makeText(this, "Shared file info to BridgeLink", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Shared file info to Link to Linux", Toast.LENGTH_SHORT).show()
                 }
                 else -> {
                     Toast.makeText(this, "Nothing shareable found", Toast.LENGTH_SHORT).show()

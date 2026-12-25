@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Executable GTK3 desktop launcher for BridgeLink."""
+"""Executable GTK3 desktop launcher for Linux to Phone Link."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def _extract_uri_arg(uri: Optional[str]) -> Optional[str]:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="bridgelink-desktop",
-        description="BridgeLink GTK3 desktop companion application",
+        description="Linux to Phone Link GTK3 desktop companion application",
     )
     parser.add_argument(
         "--runtime-dir",

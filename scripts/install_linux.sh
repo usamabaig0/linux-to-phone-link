@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install BridgeLink Linux companion binaries, icons, desktop entry, and systemd user unit.
+# Install Linux to Phone Link companion binaries, icons, desktop entry, and systemd user unit.
 # Usage: ./scripts/install_linux.sh [--dry-run] [--copy]
 
 set -euo pipefail
@@ -93,7 +93,7 @@ install_bin() {
     fi
 }
 
-echo "BridgeLink Linux Installer"
+echo "Linux to Phone Link Installer"
 echo "  repo:    ${REPO_ROOT}"
 echo "  bin:     ${BIN_DIR}"
 echo "  icons:   ${ICON_DIR}"
@@ -118,9 +118,23 @@ install_bin "${REPO_ROOT}/apps/linux/bridgelink-daemon"
 install_bin "${REPO_ROOT}/apps/linux/bridgelink-cli"
 install_bin "${REPO_ROOT}/apps/linux/bridgelink-desktop"
 
-# SVG icons
-run_cmd install -m 0644 "${REPO_ROOT}/brand/icon_master.svg" "${ICON_DIR}/org.bridgelink.desktop.linux.svg"
-run_cmd install -m 0644 "${REPO_ROOT}/brand/tray_icon.svg" "${ICON_DIR}/org.bridgelink.desktop.linux-symbolic.svg"
+# PNG icons (flagship rendered icon set)
+for size in 48 64 128 256 512; do
+    PNG_SRC="${REPO_ROOT}/brand/linux_to_phone_link_${size}.png"
+    PNG_DIR="${DATA_DIR}/icons/hicolor/${size}x${size}/apps"
+    if [[ -f "${PNG_SRC}" ]]; then
+        run_cmd mkdir -p "${PNG_DIR}"
+        run_cmd install -m 0644 "${PNG_SRC}" "${PNG_DIR}/org.bridgelink.desktop.linux.png"
+    fi
+done
+
+# SVG icons (scalable fallback and symbolic tray icon)
+if [[ -f "${REPO_ROOT}/brand/icon_master.svg" ]]; then
+    run_cmd install -m 0644 "${REPO_ROOT}/brand/icon_master.svg" "${ICON_DIR}/org.bridgelink.desktop.linux.svg"
+fi
+if [[ -f "${REPO_ROOT}/brand/tray_icon.svg" ]]; then
+    run_cmd install -m 0644 "${REPO_ROOT}/brand/tray_icon.svg" "${ICON_DIR}/org.bridgelink.desktop.linux-symbolic.svg"
+fi
 
 # FreeDesktop .desktop entry
 run_cmd install -m 0644 \

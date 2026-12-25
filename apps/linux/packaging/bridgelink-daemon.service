@@ -1,5 +1,5 @@
 [Unit]
-Description=BridgeLink local-first companion daemon
+Description=Linux to Phone Link background companion daemon
 Documentation=https://bridgelink.org
 After=network-online.target graphical-session.target
 Wants=network-online.target

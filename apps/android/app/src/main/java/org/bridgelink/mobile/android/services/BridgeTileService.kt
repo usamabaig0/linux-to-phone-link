@@ -4,10 +4,11 @@ import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import org.bridgelink.mobile.android.R
 import org.bridgelink.mobile.android.ui.MainActivity
 
 /**
- * Quick Settings tile showing BridgeLink connection state and triggering reconnect or opening the app.
+ * Quick Settings tile showing Link to Linux connection state and triggering reconnect or opening the app.
  */
 class BridgeTileService : TileService() {
 
@@ -48,7 +49,7 @@ class BridgeTileService : TileService() {
         val tile = qsTile ?: return
         val connected = BridgeCompanionService.lastConnectedState
         tile.state = if (connected) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.label = "BridgeLink"
+        tile.label = getString(R.string.tile_label)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = if (connected) {
                 BridgeCompanionService.lastPeerName.ifBlank { "Connected" }

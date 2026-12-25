@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Executable entrypoint for the BridgeLink Linux daemon."""
+"""Executable entrypoint for the Linux to Phone Link daemon."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from bridgelink_linux.daemon import BridgeLinkDaemon
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="BridgeLink Linux companion daemon")
+    parser = argparse.ArgumentParser(description="Linux to Phone Link background companion daemon")
     parser.add_argument("--host", default="0.0.0.0", help="TCP bind host")
     parser.add_argument("--port", type=int, default=None, help="TCP bind port (0 for ephemeral)")
     parser.add_argument("--data-dir", default=None, help="Persistent data directory")

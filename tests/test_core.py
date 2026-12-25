@@ -87,8 +87,9 @@ class FakeClock:
 class TestConfig(unittest.TestCase):
     def test_load_brand_config(self) -> None:
         cfg = load_brand_config(REPO_ROOT / "brand_config.json")
-        self.assertEqual(cfg.app_name, "BridgeLink")
-        self.assertEqual(cfg.short_name, "BridgeLink")
+        self.assertEqual(cfg.app_name, "Linux to Phone Link")
+        self.assertEqual(cfg.short_name, "Linux to Phone Link")
+        self.assertEqual(cfg.mobile_app_name, "Link to Linux")
         self.assertEqual(cfg.android_package, "org.bridgelink.mobile.android")
         self.assertEqual(cfg.uri_scheme, "bridgelink")
         self.assertEqual(cfg.pairing_qr_scheme, "bridgelink://pair")

@@ -1,4 +1,4 @@
-"""Native GTK3 desktop companion window for BridgeLink."""
+"""Native GTK3 desktop companion window for Linux to Phone Link."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ import gi
 
 gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gdk, GLib, Gtk, Pango
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
 
 from bridgelink_core.config import BrandConfig, load_brand_config
 from bridgelink_linux.adapters import MediaControlAdapter, MediaStreamBuilders
@@ -45,7 +45,7 @@ window.bl-window {
 }
 
 headerbar.bl-header {
-    background-color: #0f172a;
+    background-color: #0b1220;
     background-image: none;
     color: #f8fafc;
     border-bottom: 1px solid #1e293b;
@@ -68,7 +68,7 @@ headerbar.bl-header button:hover {
 }
 
 .bl-sidebar {
-    background-color: #0f172a;
+    background-color: #0b1220;
     border-right: 1px solid #1e293b;
 }
 
@@ -79,17 +79,17 @@ headerbar.bl-header button:hover {
 
 .bl-brand-title {
     color: #f8fafc;
-    font-size: 16px;
+    font-size: 14px;
     font-weight: 700;
 }
 
 .bl-brand-sub {
-    color: #94a3b8;
+    color: #34d399;
     font-size: 11px;
 }
 
 list.bl-nav {
-    background-color: #0f172a;
+    background-color: #0b1220;
     color: #cbd5e1;
 }
 
@@ -106,8 +106,9 @@ list.bl-nav row:hover {
 }
 
 list.bl-nav row:selected {
-    background-color: #0ea5e9;
-    color: #ffffff;
+    background-color: #06b6d4;
+    color: #0b1220;
+    font-weight: 600;
 }
 
 .bl-content {
@@ -155,7 +156,7 @@ list.bl-nav row:selected {
     font-size: 32px;
     font-weight: 700;
     letter-spacing: 6px;
-    color: #0ea5e9;
+    color: #06b6d4;
 }
 
 .bl-mono {
@@ -198,16 +199,17 @@ list.bl-nav row:selected {
 }
 
 .bl-accent-btn {
-    background-color: #0ea5e9;
+    background-color: #06b6d4;
     background-image: none;
-    color: #ffffff;
-    border: 1px solid #0284c7;
+    color: #0b1220;
+    border: 1px solid #0891b2;
     border-radius: 6px;
     font-weight: 600;
 }
 
 .bl-accent-btn:hover {
-    background-color: #0284c7;
+    background-color: #0891b2;
+    color: #ffffff;
 }
 
 .bl-danger-btn {
@@ -243,8 +245,8 @@ list.bl-nav row:selected {
 }
 
 .bl-msg-out {
-    background-color: #0ea5e9;
-    color: #ffffff;
+    background-color: #06b6d4;
+    color: #0b1220;
     border-radius: 10px;
     padding: 8px 12px;
 }
@@ -464,6 +466,25 @@ class BridgeLinkWindow(Gtk.Window):
             )
 
     def _set_window_icon(self) -> None:
+        pixbufs = []
+        for rel in (
+            "brand/linux_to_phone_link_128.png",
+            "brand/linux_to_phone_link_64.png",
+            "brand/linux_to_phone_link_48.png",
+            "brand/linux_to_phone_link_256.png",
+        ):
+            icon_path = _REPO_ROOT / rel
+            if icon_path.is_file():
+                try:
+                    pixbufs.append(GdkPixbuf.Pixbuf.new_from_file(str(icon_path)))
+                except Exception:
+                    pass
+        if pixbufs:
+            try:
+                self.set_icon_list(pixbufs)
+                return
+            except Exception:
+                pass
         icon_rel = self.config.raw.get("theme", {}).get("icon_master_svg", "brand/icon_master.svg")
         icon_path = _REPO_ROOT / icon_rel
         if icon_path.is_file():
@@ -474,18 +495,41 @@ class BridgeLinkWindow(Gtk.Window):
 
     def _build_sidebar(self) -> Gtk.Box:
         sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        sidebar.set_size_request(215, -1)
+        sidebar.set_size_request(240, -1)
         sidebar.get_style_context().add_class("bl-sidebar")
 
-        brand_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        brand_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         brand_box.get_style_context().add_class("bl-brand-box")
-        brand_box.pack_start(_make_label(self.config.app_name, css_class="bl-brand-title"), False, False, 0)
-        brand_box.pack_start(
-            _make_label(self.config.mobile_app_name, css_class="bl-brand-sub"),
+
+        emblem_path = _REPO_ROOT / "brand/linux_to_phone_link_128.png"
+        if not emblem_path.is_file():
+            emblem_path = _REPO_ROOT / "brand/linux_to_phone_link_64.png"
+        if emblem_path.is_file():
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                    str(emblem_path), 40, 40, True
+                )
+                emblem = Gtk.Image.new_from_pixbuf(pb)
+                emblem.set_valign(Gtk.Align.CENTER)
+                brand_box.pack_start(emblem, False, False, 0)
+            except Exception:
+                pass
+
+        brand_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        brand_text.set_valign(Gtk.Align.CENTER)
+        brand_text.pack_start(
+            _make_label(self.config.app_name, css_class="bl-brand-title", wrap=True),
             False,
             False,
             0,
         )
+        brand_text.pack_start(
+            _make_label(f"Companion: {self.config.mobile_app_name}", css_class="bl-brand-sub", wrap=True),
+            False,
+            False,
+            0,
+        )
+        brand_box.pack_start(brand_text, True, True, 0)
         sidebar.pack_start(brand_box, False, False, 0)
 
         self.nav_list = Gtk.ListBox()
@@ -934,7 +978,7 @@ class BridgeLinkWindow(Gtk.Window):
         mirror_card.pack_start(m_copy_row, False, False, 0)
         mirror_card.pack_start(
             _make_label(
-                "On Android, open BridgeLink Companion -> Screen Mirroring, grant capture consent, "
+                f"On Android, open {self.config.mobile_app_name} -> Screen Mirroring, grant capture consent, "
                 "and target this computer's LAN IP on UDP port 47212.",
                 css_class="bl-muted",
                 wrap=True,
@@ -967,7 +1011,7 @@ class BridgeLinkWindow(Gtk.Window):
         webcam_card.pack_start(
             _make_label(
                 "Load v4l2loopback (e.g. modprobe v4l2loopback video_nr=10 exclusive_caps=1), "
-                "run the command above, then start Webcam streaming in BridgeLink Companion.",
+                f"run the command above, then start Webcam streaming in {self.config.mobile_app_name}.",
                 css_class="bl-muted",
                 wrap=True,
             ),
@@ -1140,7 +1184,9 @@ class BridgeLinkWindow(Gtk.Window):
         else:
             self._active_peer_id = None
             self.ov_peer_title.set_text("No phone paired")
-            self.ov_peer_meta.set_text("Open Pair Phone to connect an Android device.")
+            self.ov_peer_meta.set_text(
+                f"Open Pair Phone to connect an Android device running {self.config.mobile_app_name}."
+            )
             self._set_badge("Ready to pair", "bl-badge-waiting")
             self.sidebar_status.set_text("Daemon online (unpaired)")
 

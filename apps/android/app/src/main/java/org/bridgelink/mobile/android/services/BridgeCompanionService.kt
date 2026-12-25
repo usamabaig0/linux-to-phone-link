@@ -38,7 +38,7 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
- * Foreground service hosting the active encrypted BridgeLink TCP session, periodic status updates,
+ * Foreground service hosting the active encrypted Link to Linux TCP session, periodic status updates,
  * internal IPC receivers from isolated `:pnsvc` and `:accsvc` processes, and command dispatch.
  */
 class BridgeCompanionService : Service(), BridgeClientListener {
@@ -297,7 +297,7 @@ class BridgeCompanionService : Service(), BridgeClientListener {
         lastPeerName = peerName
 
         val summary = when (state) {
-            SessionState.CONNECTED -> "Connected to ${peerName.ifBlank { "Linux desktop" }}"
+            SessionState.CONNECTED -> "Connected to ${peerName.ifBlank { "Linux to Phone Link" }}"
             SessionState.CONNECTING -> "Connecting..."
             SessionState.HANDSHAKING -> "Verifying keys..."
             SessionState.DISCONNECTED -> "Disconnected"
@@ -360,7 +360,7 @@ class BridgeCompanionService : Service(), BridgeClientListener {
                     mainHandler.post {
                         try {
                             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("BridgeLink", text))
+                            cm?.setPrimaryClip(ClipData.newPlainText("Link to Linux", text))
                             onLog("Clipboard updated from desktop (${text.length} chars).")
                         } catch (exc: Exception) {
                             onLog("Clipboard write failed: ${exc.message}")
