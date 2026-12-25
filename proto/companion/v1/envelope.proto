@@ -1,0 +1,81 @@
+syntax = "proto3";
+package companion.v1;
+
+enum EnvelopeType {
+  ENVELOPE_TYPE_UNSPECIFIED = 0;
+  REQUEST = 1;
+  RESPONSE = 2;
+  EVENT = 3;
+  STREAM_OPEN = 4;
+  STREAM_CHUNK = 5;
+  STREAM_CLOSE = 6;
+  STREAM_ACK = 7;
+  HEARTBEAT_PING = 8;
+  HEARTBEAT_PONG = 9;
+  ERROR = 10;
+}
+
+enum FeatureDomain {
+  FEATURE_DOMAIN_UNSPECIFIED = 0;
+  CORE = 1;
+  DEVICE_INFO = 2;
+  PERMISSIONS = 3;
+  NOTIFICATIONS = 4;
+  MESSAGING = 5;
+  CALLING = 6;
+  CONTACTS = 7;
+  MEDIA_CONTROL = 8;
+  PHOTOS = 9;
+  FILES = 10;
+  FILE_TRANSFER = 11;
+  SHARED_CONTENT = 12;
+  SCREEN_MIRRORING = 13;
+  APP_REMOTING = 14;
+  CAMERA_WEBCAM = 15;
+  HOTSPOT = 16;
+  CONTINUITY = 17;
+  RING_MY_PHONE = 18;
+  REMOTE_CONTROL = 19;
+  DIAGNOSTICS = 20;
+}
+
+enum ScenarioResult {
+  SCENARIO_RESULT_OK = 0;
+  SCENARIO_RESULT_UNSUPPORTED = 1;
+  SCENARIO_RESULT_PERMISSION_DENIED = 2;
+  SCENARIO_RESULT_USER_DISABLED = 3;
+  SCENARIO_RESULT_OFFLINE = 4;
+  SCENARIO_RESULT_TIMEOUT = 5;
+  SCENARIO_RESULT_AUTH_FAILED = 6;
+  SCENARIO_RESULT_RATE_LIMITED = 7;
+  SCENARIO_RESULT_INVALID_ARGUMENT = 8;
+  SCENARIO_RESULT_NOT_FOUND = 9;
+  SCENARIO_RESULT_STORAGE_FULL = 10;
+  SCENARIO_RESULT_PATH_REJECTED = 11;
+  SCENARIO_RESULT_CODEC_UNAVAILABLE = 12;
+  SCENARIO_RESULT_BLUETOOTH_UNAVAILABLE = 13;
+  SCENARIO_RESULT_WIFI_REQUIRED = 14;
+  SCENARIO_RESULT_BUSY = 15;
+  SCENARIO_RESULT_CANCELLED = 16;
+  SCENARIO_RESULT_INTERNAL_ERROR = 17;
+}
+
+message Envelope {
+  uint32 protocol_version = 1;
+  uint64 message_id = 2;
+  uint64 reply_to_id = 3;
+  EnvelopeType type = 4;
+  FeatureDomain domain = 5;
+  string command = 6;
+  int64 timestamp_unix_ms = 7;
+  bytes payload = 8;
+  map<string, string> headers = 9;
+}
+
+message ErrorPayload {
+  string code = 1;
+  string message = 2;
+  bool retryable = 3;
+  uint32 retry_after_ms = 4;
+  map<string, string> details = 5;
+}

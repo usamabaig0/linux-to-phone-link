@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="url(#bg)"/>
+  <!-- Desktop display -->
+  <rect x="44" y="66" width="118" height="86" rx="12" fill="none" stroke="#F8FAFC" stroke-width="10"/>
+  <line x1="84" y1="168" x2="122" y2="168" stroke="#F8FAFC" stroke-width="10" stroke-linecap="round"/>
+  <!-- Link arc -->
+  <path d="M126 108 C148 92, 162 92, 178 108" fill="none" stroke="#38BDF8" stroke-width="9" stroke-linecap="round"/>
+  <path d="M126 128 C148 144, 162 144, 178 128" fill="none" stroke="#38BDF8" stroke-width="9" stroke-linecap="round"/>
+  <!-- Android phone -->
+  <rect x="166" y="84" width="48" height="96" rx="10" fill="#0F172A" stroke="#F8FAFC" stroke-width="10"/>
+  <circle cx="190" cy="162" r="4" fill="#38BDF8"/>
+</svg>

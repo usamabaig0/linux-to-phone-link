@@ -1,0 +1,68 @@
+syntax = "proto3";
+package companion.v1;
+
+import "companion/v1/envelope.proto";
+
+message DeviceIdentity {
+  string device_id = 1;
+  string display_name = 2;
+  string os_family = 3;
+  string os_version = 4;
+  string app_version = 5;
+  string hardware_model = 6;
+  string form_factor = 7;
+}
+
+message FeatureCapability {
+  FeatureDomain domain = 1;
+  bool supported = 2;
+  bool enabled_by_user = 3;
+  bool permission_granted = 4;
+  uint32 max_schema_version = 5;
+  repeated string missing_permissions = 6;
+}
+
+message SessionHello {
+  DeviceIdentity identity = 1;
+  uint32 min_protocol_version = 2;
+  uint32 max_protocol_version = 3;
+  repeated FeatureCapability capabilities = 4;
+  bytes nonce = 5;
+  string preferred_locale = 6;
+}
+
+message SessionHelloAck {
+  uint32 negotiated_protocol_version = 1;
+  DeviceIdentity identity = 2;
+  repeated FeatureCapability capabilities = 3;
+  string session_id = 4;
+}
+
+message DeviceStatus {
+  uint32 battery_percent = 1;
+  bool is_charging = 2;
+  string charging_type = 3;
+  bool wifi_connected = 4;
+  string wifi_ssid_hash = 5;
+  int32 wifi_signal_dbm = 6;
+  uint32 cellular_bars = 7;
+  string network_type = 8;
+  bool airplane_mode = 9;
+  bool dnd_enabled = 10;
+  string ringer_mode = 11;
+  uint32 media_volume = 12;
+  uint32 ring_volume = 13;
+  bool bluetooth_enabled = 14;
+  bool hotspot_active = 15;
+  bool device_locked = 16;
+}
+
+message RingCommand {
+  string action = 1;
+  uint32 max_duration_sec = 2;
+  bool volume_override = 3;
+}
+
+message RingStatus {
+  string state = 1;
+}

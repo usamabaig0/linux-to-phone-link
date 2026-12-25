@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "brand": {
+    "app_name": "BridgeLink",
+    "short_name": "BridgeLink",
+    "companion_mobile_name": "BridgeLink Companion",
+    "publisher_name": "BridgeLink Project",
+    "publisher_domain": "bridgelink.org",
+    "support_email": "support@bridgelink.org",
+    "website_url": "https://bridgelink.org",
+    "privacy_policy_url": "https://bridgelink.org/privacy",
+    "tagline": "Private, local-first Linux and Android companion"
+  },
+  "identifiers": {
+    "reverse_dns_prefix": "org.bridgelink",
+    "desktop_linux_app_id": "org.bridgelink.desktop.linux",
+    "mobile_android_package": "org.bridgelink.mobile.android",
+    "core_daemon_service_name": "bridgelink-daemon",
+    "app_slug": "bridgelink"
+  },
+  "protocol_and_uris": {
+    "custom_uri_scheme": "bridgelink",
+    "pairing_qr_scheme": "bridgelink://pair",
+    "deep_link_settings": "bridgelink://settings",
+    "deep_link_device": "bridgelink://device",
+    "mdns_service_type": "_bridgelink._tcp.local.",
+    "ble_service_uuid": "76e184a5-e569-460d-92c8-edd0815e7d38",
+    "ble_pairing_char_uuid": "2176672b-e801-4ca4-828d-6a3587d475cd",
+    "ble_notify_char_uuid": "4ff84172-dece-400c-99a7-4a514d33ffd5",
+    "rfcomm_service_uuid": "745b3871-1ff0-4639-8c40-86258b2ca085",
+    "alpn_protocol_id": "bridgelink-v1",
+    "default_port": 47210
+  },
+  "storage_and_ipc": {
+    "keychain_service_name": "bridgelink.keys",
+    "ipc_socket_name": "bridgelink-ipc.sock",
+    "db_filename": "bridgelink_device.db",
+    "db_encryption": "aes-256-gcm-per-device-key",
+    "config_dir_name": "bridgelink",
+    "log_prefix": "bridgelink"
+  },
+  "theme": {
+    "primary_accent_hex": "#0EA5E9",
+    "primary_accent_dark_hex": "#38BDF8",
+    "surface_light_hex": "#F8FAFC",
+    "surface_dark_hex": "#0F172A",
+    "icon_master_svg": "brand/icon_master.svg",
+    "tray_icon_monochrome_svg": "brand/tray_icon.svg"
+  },
+  "cloud_and_relay": {
+    "enabled_by_default": false,
+    "mode": "local_first",
+    "signaling_server_url": "",
+    "turn_stun_servers": [],
+    "telemetry_opt_in_default": false
+  },
+  "feature_flags_default": {
+    "pairing_qr": true,
+    "pairing_pin": true,
+    "pairing_proximal_ble": true,
+    "notifications_mirror": true,
+    "messages_sms_mms": true,
+    "messages_rcs": false,
+    "calls_control_and_history": true,
+    "calls_bt_audio_routing": true,
+    "contacts_sync": true,
+    "media_remote_control": true,
+    "photos_browse_and_sync": true,
+    "files_browse_and_recycle_bin": true,
+    "file_transfer_and_drag_drop": true,
+    "clipboard_and_url_share": true,
+    "screen_mirroring": true,
+    "app_remoting": true,
+    "phone_as_webcam": true,
+    "instant_hotspot": true,
+    "ring_my_phone": true,
+    "device_remote_control": true,
+    "browser_and_app_continuity": true,
+    "desktop_tray_and_notifications": true
+  }
+}

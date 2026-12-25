@@ -1,0 +1,18 @@
+BridgeLink Third-Party Open Source Notices
+==========================================
+
+BridgeLink uses only standard open-source libraries and OS-provided frameworks:
+
+Linux Runtime & Build Dependencies:
+- Python 3 (PSF License)
+- cryptography (Apache-2.0 / BSD-3-Clause)
+- SQLite 3 (Public Domain)
+- GTK+ 3 / PyGObject / GLib (LGPL-2.1+)
+- D-Bus / Avahi / BlueZ / NetworkManager / GStreamer / PulseAudio (OS packages; LGPL/GPL system services invoked over standard IPC)
+
+Android Runtime & Build Dependencies:
+- Android SDK & AndroidX Core / AppCompat (Apache-2.0)
+- Kotlin Standard Library (Apache-2.0)
+- Java Cryptography Architecture / Android Keystore (platform-provided)
+
+No proprietary third-party binaries, assets, icons, certificates, or identifiers are bundled.
