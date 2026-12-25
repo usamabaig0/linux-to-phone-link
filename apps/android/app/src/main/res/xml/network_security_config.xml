@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Cleartext HTTP traffic is disabled globally; BridgeLink uses custom
+         ECDH P-256 + ECDSA + AES-256-GCM encrypted framing over raw TCP sockets. -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

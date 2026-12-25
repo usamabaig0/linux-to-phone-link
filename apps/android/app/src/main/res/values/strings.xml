@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BridgeLink Companion</string>
+    <string name="share_activity_label">Share via BridgeLink</string>
+    <string name="notif_listener_label">BridgeLink Notification Relay</string>
+    <string name="accessibility_service_label">BridgeLink Remote Control</string>
+    <string name="accessibility_service_description">Optional service that executes remote navigation and tap commands sent from your explicitly paired BridgeLink Linux desktop.</string>
+    <string name="tile_label">BridgeLink</string>
+    <string name="notif_channel_name">BridgeLink Connection</string>
+    <string name="notif_channel_desc">Shows active encrypted connection status to your paired Linux desktop.</string>
+</resources>
