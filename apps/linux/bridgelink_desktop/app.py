@@ -385,7 +385,12 @@ class BridgeLinkWindow(Gtk.Window):
         self._dnd_enabled = False
         self._diagnostics_text = ""
 
+        GLib.set_prgname(self.config.desktop_app_id)
         super().__init__(title=self.config.app_name)
+        try:
+            self.set_wmclass(self.config.desktop_app_id, self.config.desktop_app_id)
+        except Exception:
+            pass
         self.set_default_size(1060, 680)
         self.set_size_request(780, 520)
         self.get_style_context().add_class("bl-window")
@@ -1046,12 +1051,13 @@ class BridgeLinkWindow(Gtk.Window):
         if self._destroyed or self._poll_in_flight:
             return
         self._poll_in_flight = True
+        selected_thread_id = self._selected_thread_id
 
         def _fetch() -> Dict[str, Any]:
             status = self.client.status()
             pair = self.client.pair_info()
             notifs = self.client.notifications(limit=100)
-            msgs = self.client.messages(thread_id=self._selected_thread_id, limit=100)
+            msgs = self.client.messages(thread_id=selected_thread_id, limit=100)
             calls = self.client.calls(limit=100)
             files = self.client.list_files("")
             return {
@@ -1091,6 +1097,10 @@ class BridgeLinkWindow(Gtk.Window):
             self._set_badge("Offline", "bl-badge-offline")
             self.ov_peer_title.set_text("Daemon offline")
             self.ov_peer_meta.set_text("Start bridgelink-daemon or systemctl --user start bridgelink-daemon.service")
+            self.ov_battery_val.set_text("—")
+            self.ov_wifi_val.set_text("—")
+            self.ov_ringer_val.set_text("—")
+            self.ov_daemon_val.set_text("—")
 
     def _set_badge(self, text: str, css_class: str) -> None:
         ctx = self.ov_badge.get_style_context()
@@ -1563,6 +1573,7 @@ class BridgeLinkWindow(Gtk.Window):
         if response == Gtk.ResponseType.ACCEPT and filename:
             try:
                 fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                os.fchmod(fd, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write(text)
                     if not text.endswith("\n"):
@@ -1636,6 +1647,7 @@ def run_desktop_app(
     """Launch the GTK3 desktop window main loop."""
     if not can_init_gtk():
         return 1
+    GLib.set_prgname(load_brand_config().desktop_app_id)
     win = BridgeLinkWindow(runtime_dir=runtime_dir, initial_uri=initial_uri, poll_enabled=True)
     win.connect("destroy", Gtk.main_quit)
     win.show_all()

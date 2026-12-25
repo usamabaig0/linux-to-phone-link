@@ -284,6 +284,8 @@ class TestIpcClientAndCliEndToEnd(unittest.TestCase):
         self.assertIn("device_id=", json.loads(d_proc.stdout)["sanitized_log"])
 
         diag_out = Path(self.tmp.name) / "diag.txt"
+        diag_out.write_text("stale", encoding="utf-8")
+        os.chmod(diag_out, 0o644)
         d_file = self._run_cli("export-diagnostics", "--out", str(diag_out))
         self.assertEqual(d_file.returncode, 0, d_file.stderr)
         self.assertTrue(diag_out.is_file())
@@ -388,13 +390,86 @@ class TestPackagingAndDesktop(unittest.TestCase):
         self.assertTrue(hasattr(desktop_app, "BridgeLinkWindow"))
         self.assertTrue(callable(desktop_app.is_display_available))
 
+    def test_fmt_size_units(self) -> None:
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+
+        loader = SourceFileLoader("bridgelink_cli_mod", str(CLI_PATH))
+        spec = spec_from_loader("bridgelink_cli_mod", loader)
+        assert spec is not None
+        mod = module_from_spec(spec)
+        loader.exec_module(mod)
+        self.assertEqual(mod._fmt_size(0), "0 B")
+        self.assertEqual(mod._fmt_size(512), "512 B")
+        self.assertEqual(mod._fmt_size(1024), "1.0 KiB")
+        self.assertEqual(mod._fmt_size(2048), "2.0 KiB")
+        self.assertEqual(mod._fmt_size(1048576), "1.0 MiB")
+        self.assertEqual(mod._fmt_size(1073741824), "1.0 GiB")
+
+    def test_install_script_copy_bundle_in_temp_home(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bl_home_") as fake_home:
+            home = Path(fake_home)
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "XDG_BIN_HOME": str(home / ".local" / "bin"),
+                "XDG_DATA_HOME": str(home / ".local" / "share"),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+            }
+            res = subprocess.run(
+                [str(INSTALL_SCRIPT), "--copy"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            bundle = home / ".local" / "share" / "bridgelink" / "app"
+            for rel in (
+                "brand_config.json",
+                "brand/icon_master.svg",
+                "core/bridgelink_core/config.py",
+                "adapters/linux/bridgelink_linux/daemon.py",
+                "apps/linux/bridgelink-cli",
+                "apps/linux/bridgelink-daemon",
+                "apps/linux/bridgelink-desktop",
+                "apps/linux/bridgelink_desktop/app.py",
+            ):
+                self.assertTrue((bundle / rel).is_file(), f"Missing bundled file: {rel}")
+            for exe in ("bridgelink-daemon", "bridgelink-cli", "bridgelink-desktop"):
+                wrapper = home / ".local" / "bin" / exe
+                self.assertTrue(wrapper.is_file(), f"Missing wrapper: {wrapper}")
+                self.assertTrue(os.access(wrapper, os.X_OK), f"Wrapper not executable: {wrapper}")
+            cli_help = subprocess.run(
+                [str(home / ".local" / "bin" / "bridgelink-cli"), "--help"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(cli_help.returncode, 0, cli_help.stderr)
+            self.assertIn("bridgelink-cli", cli_help.stdout)
+
     def test_gtk_window_constructs_under_xvfb(self) -> None:
         script = (
             "import sys; "
             f"sys.path[:0] = [{str(REPO_ROOT / 'core')!r}, {str(REPO_ROOT / 'adapters/linux')!r}, {str(REPO_ROOT / 'apps/linux')!r}]; "
+            "from gi.repository import GLib; "
             "from bridgelink_desktop.app import BridgeLinkWindow; "
             "w = BridgeLinkWindow(runtime_dir='/tmp/bl-nonexistent-test', poll_enabled=False); "
+            "assert GLib.get_prgname() == 'org.bridgelink.desktop.linux', f'prgname={GLib.get_prgname()}'; "
             "w.show_all(); "
+            "w.ov_battery_val.set_text('88%'); "
+            "w.ov_wifi_val.set_text('Connected'); "
+            "w.ov_ringer_val.set_text('Normal'); "
+            "w.ov_daemon_val.set_text('127.0.0.1:47210'); "
+            "w._set_online(False); "
+            "assert w.ov_battery_val.get_text() == '—'; "
+            "assert w.ov_wifi_val.get_text() == '—'; "
+            "assert w.ov_ringer_val.get_text() == '—'; "
+            "assert w.ov_daemon_val.get_text() == '—'; "
             "w.handle_uri('bridgelink://pair'); "
             "assert w.stack.get_visible_child_name() == 'pair', f'got {w.stack.get_visible_child_name()}'; "
             "w.handle_uri('tel:+15551234567'); "
