@@ -559,6 +559,153 @@ class TestBridgeLinkDaemonIntegration(unittest.TestCase):
                     client.close()
                 daemon.stop()
 
+    def test_security_regressions_ids_symlinks_transfers_ipc_and_sanitizer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._make_daemon(tmp)
+            token = daemon.ipc_token_path.read_text(encoding="utf-8")
+            client_a: Optional[_TestClient] = None
+            client_b: Optional[_TestClient] = None
+            try:
+                # 1. ID validation: reject '.', '..', leading '-' and never delete devices_dir
+                for bad_id in (".", "..", "-foo", ""):
+                    with self.assertRaises(ValueError):
+                        daemon.unpair_peer(bad_id)
+                self.assertTrue(daemon.devices_dir.exists())
+
+                # Adapter leading-dash guards
+                mdns = MdnsAdapter()
+                self.assertFalse(mdns.start_advertising("-bad", 47210))
+                net = NetworkAdapter()
+                self.assertEqual(net.join_wifi("-bad", "pw")["error"], "invalid_ssid")
+                self.assertEqual(net.join_wifi("GoodSsid", "pw", interface="-eth0")["error"], "invalid_interface")
+
+                # 2. Non-dict IPC JSON and non-ASCII token rejected cleanly
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    sock.connect(str(daemon.ipc_socket_path))
+                    sock.sendall(b'["not", "a", "dict"]\n')
+                    raw = sock.recv(4096)
+                    resp = json.loads(raw.decode("utf-8"))
+                    self.assertFalse(resp["ok"])
+                    self.assertEqual(resp["error"], "invalid_request")
+                finally:
+                    sock.close()
+
+                non_ascii = _ipc_call(daemon.ipc_socket_path, "tökén-✓", "status")
+                self.assertFalse(non_ascii["ok"])
+                self.assertEqual(non_ascii["error"], "unauthorized")
+
+                # 3. Dangling and escaping symlinks skipped safely in files.list
+                outside = Path(tmp) / "outside.txt"
+                outside.write_text("secret", encoding="utf-8")
+                (daemon.share_dir / "good.txt").write_text("ok", encoding="utf-8")
+                (daemon.share_dir / "dangling").symlink_to(Path(tmp) / "does_not_exist")
+                (daemon.share_dir / "escape").symlink_to(outside)
+
+                pi = _ipc_call(daemon.ipc_socket_path, token, "pair_info")["data"]
+                qr_token = b64d(pi["qr_token_b64"])
+                client_a = _TestClient(
+                    "127.0.0.1",
+                    daemon.bound_port,
+                    DeviceIdentityKeys.generate(),
+                    TrustStore(Path(tmp) / "trust_a"),
+                    name="PhoneA",
+                    pairing_token=qr_token,
+                )
+                client_b = _TestClient(
+                    "127.0.0.1",
+                    daemon.bound_port,
+                    DeviceIdentityKeys.generate(),
+                    TrustStore(Path(tmp) / "trust_b"),
+                    name="PhoneB",
+                    pairing_token=qr_token,
+                )
+
+                listed = client_a.request(FeatureDomain.FILES, "files.list", {"path": ""})
+                names = [e["name"] for e in listed.payload["entries"]]
+                self.assertEqual(names, ["good.txt"])
+
+                # 4. Null/non-string data_b64 rejected with INVALID_ARGUMENT
+                bad_write = client_a.request(
+                    FeatureDomain.FILES,
+                    "files.write",
+                    {"path": "bad.bin", "data_b64": None},
+                )
+                self.assertEqual(bad_write.type, EnvelopeType.ERROR)
+                self.assertEqual(bad_write.payload["code"], ScenarioResult.INVALID_ARGUMENT.name)
+
+                # 5. Cross-peer transfer ID isolation + data_b64: null rejection
+                self.assertEqual(
+                    client_a.request(
+                        FeatureDomain.FILE_TRANSFER,
+                        "transfer.meta",
+                        {"transfer_id": "shared-tid", "filename": "payload.bin", "total_bytes": 5},
+                    ).command,
+                    "transfer.meta_ack",
+                )
+                self.assertEqual(
+                    client_b.request(
+                        FeatureDomain.FILE_TRANSFER,
+                        "transfer.meta",
+                        {"transfer_id": "shared-tid", "filename": "payload.bin", "total_bytes": 5},
+                    ).command,
+                    "transfer.meta_ack",
+                )
+                bad_chunk = client_a.request(
+                    FeatureDomain.FILE_TRANSFER,
+                    "transfer.chunk",
+                    {"transfer_id": "shared-tid", "data_b64": None},
+                )
+                self.assertEqual(bad_chunk.type, EnvelopeType.ERROR)
+                self.assertEqual(bad_chunk.payload["code"], ScenarioResult.INVALID_ARGUMENT.name)
+
+                self.assertEqual(
+                    client_a.request(
+                        FeatureDomain.FILE_TRANSFER,
+                        "transfer.chunk",
+                        {"transfer_id": "shared-tid", "is_last": True},
+                        binary_bytes=b"AAAAA",
+                    ).command,
+                    "transfer.chunk_ack",
+                )
+                self.assertEqual(
+                    client_b.request(
+                        FeatureDomain.FILE_TRANSFER,
+                        "transfer.chunk",
+                        {"transfer_id": "shared-tid", "is_last": True},
+                        binary_bytes=b"BBBBB",
+                    ).command,
+                    "transfer.chunk_ack",
+                )
+                file_a = daemon.share_dir / "transfers" / client_a.identity.device_id / "payload.bin"
+                file_b = daemon.share_dir / "transfers" / client_b.identity.device_id / "payload.bin"
+                self.assertEqual(file_a.read_bytes(), b"AAAAA")
+                self.assertEqual(file_b.read_bytes(), b"BBBBB")
+
+                # 6. Quoted JSON secrets & SSID redacted in export_diagnostics
+                client_a.request(
+                    FeatureDomain.DEVICE_INFO,
+                    "device.status",
+                    {"ssid": "MyPrivateWifi", "passphrase": "SecretJsonPass"},
+                )
+                diag = _ipc_call(daemon.ipc_socket_path, token, "export_diagnostics")
+                self.assertTrue(diag["ok"])
+                log_text = diag["data"]["sanitized_log"]
+                self.assertNotIn("MyPrivateWifi", log_text)
+                self.assertNotIn("SecretJsonPass", log_text)
+                self.assertIn("[REDACTED_SSID]", log_text)
+                self.assertIn("[REDACTED]", log_text)
+
+                # Unpair clears peer-scoped transfer path entries without touching other peer
+                daemon.unpair_peer(client_a.identity.device_id)
+                self.assertIn((client_b.identity.device_id, "shared-tid"), daemon._transfer_paths)
+                self.assertNotIn((client_a.identity.device_id, "shared-tid"), daemon._transfer_paths)
+            finally:
+                for c in (client_a, client_b):
+                    if c is not None:
+                        c.close()
+                daemon.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

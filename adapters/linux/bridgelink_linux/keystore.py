@@ -12,13 +12,18 @@ from typing import Optional
 
 from bridgelink_core.crypto import DeviceIdentityKeys, b64d, b64e
 
-_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def validate_safe_id(value: str, label: str = "identifier") -> str:
+    """Validate an identifier used in filenames/paths, rejecting '.', '..', and leading '-'."""
+    if not isinstance(value, str) or not value or ".." in value or not _SAFE_ID_RE.match(value):
+        raise ValueError(f"Invalid {label}: {value!r}")
+    return value
 
 
 def _validate_device_id(device_id: str) -> str:
-    if not device_id or ".." in device_id or not _SAFE_ID_RE.match(device_id):
-        raise ValueError(f"Invalid device_id for key storage: {device_id!r}")
-    return device_id
+    return validate_safe_id(device_id, "device_id")
 
 
 def _write_private_file(path: Path, data: bytes) -> None:

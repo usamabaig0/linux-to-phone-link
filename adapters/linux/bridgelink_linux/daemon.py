@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import collections
+import concurrent.futures
 import hmac
 import json
 import mimetypes
@@ -45,17 +46,36 @@ from .adapters import (
     NetworkAdapter,
     NotificationAdapter,
 )
-from .keystore import LinuxIdentityStore
+from .keystore import LinuxIdentityStore, validate_safe_id
 
-_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _MAX_FILE_READ_BYTES = 8 * 1024 * 1024  # 8 MiB safety cap
 _ALLOWED_URI_SCHEMES = {"http", "https", "mailto", "tel", "bridgelink"}
+_QUOTED_SECRET_KV_RE = re.compile(
+    r'(?i)"(passphrase|password|psk|token|secret|auth_key|api_key|bearer|cookie|session_key)"\s*:\s*"[^"]*"'
+)
+_QUOTED_SSID_KV_RE = re.compile(r'(?i)"ssid"\s*:\s*"[^"]*"')
 
 
-def _safe_id(value: str) -> str:
-    if not value or ".." in value or not _SAFE_ID_RE.match(value):
-        raise ValueError(f"Invalid identifier: {value!r}")
-    return value
+def _safe_id(value: Any) -> str:
+    return validate_safe_id(value, "identifier")
+
+
+def _opt_str(payload: Dict[str, Any], key: str, default: str = "") -> str:
+    if key not in payload or payload[key] is None:
+        return default
+    val = payload[key]
+    if not isinstance(val, str):
+        raise ValueError(f"Field '{key}' must be a string")
+    return val
+
+
+def _opt_int(payload: Dict[str, Any], key: str, default: int = 0) -> int:
+    if key not in payload or payload[key] is None:
+        return default
+    val = payload[key]
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"Field '{key}' must be an integer")
+    return val
 
 
 class BridgeLinkDaemon:
@@ -113,6 +133,11 @@ class BridgeLinkDaemon:
         self._stop_event = threading.Event()
         self._started = False
         self._stopped = False
+        self._stopping = False
+        self._unpairing: set[str] = set()
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=4, thread_name_prefix="bl-fx"
+        )
 
         self._qr_token = secrets.token_bytes(16)
         self._active_qr_tokens: List[bytes] = [self._qr_token]
@@ -131,13 +156,13 @@ class BridgeLinkDaemon:
         self._device_statuses: Dict[str, Dict[str, Any]] = {}
         self._contacts: Dict[str, List[Dict[str, Any]]] = {}
         self._photos: Dict[str, List[Dict[str, Any]]] = {}
-        self._call_states: Dict[str, Dict[str, Any]] = {}
+        self._call_states: Dict[tuple[str, str], Dict[str, Any]] = {}
         self._clipboard_history: Deque[Dict[str, Any]] = collections.deque(maxlen=50)
         self._ring_state: Dict[str, Any] = {"ringing": False, "updated_ms": int(time.time() * 1000)}
         self._control_events: Deque[Dict[str, Any]] = collections.deque(maxlen=50)
         self._throttle_events: Deque[Dict[str, Any]] = collections.deque(maxlen=200)
         self._diag_logs: Deque[str] = collections.deque(maxlen=500)
-        self._transfer_paths: Dict[str, Path] = {}
+        self._transfer_paths: Dict[tuple[str, str], Path] = {}
 
         # Sockets and threads
         self._tcp_sock: Optional[socket.socket] = None
@@ -152,13 +177,22 @@ class BridgeLinkDaemon:
             self._diag_logs.append(f"{ts} {msg}")
 
     def _get_device_store(self, device_id: str) -> DeviceStore:
-        safe = _safe_id(device_id)
+        safe = validate_safe_id(device_id, "device_id")
         with self._lock:
+            if self._stopping or safe in self._unpairing:
+                raise PermissionError(f"Peer unavailable: {safe}")
             existing = self._device_stores.get(safe)
             if existing is not None:
                 return existing
-            key = self.identity_store.get_or_create_device_key(safe)
-            db_path = self.devices_dir / safe / self.config.db_filename
+        # Fetch/create key outside self._lock so optional secret-tool calls never stall daemon state.
+        key = self.identity_store.get_or_create_device_key(safe)
+        db_path = self.devices_dir / safe / self.config.db_filename
+        with self._lock:
+            if self._stopping or safe in self._unpairing:
+                raise PermissionError(f"Peer unavailable: {safe}")
+            existing = self._device_stores.get(safe)
+            if existing is not None:
+                return existing
             store = DeviceStore(db_path=db_path, device_id=safe, encryption_key=key)
             self._device_stores[safe] = store
             return store
@@ -213,36 +247,58 @@ class BridgeLinkDaemon:
                 return
             self._started = True
             self._stopped = False
+            self._stopping = False
             self._stop_event.clear()
 
         if self.pin_manager.current is None:
             self.pin_manager.issue()
 
-        # Bind TCP server
-        tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        tcp.bind((self.host, self._requested_port))
-        tcp.listen(16)
-        tcp.settimeout(0.25)
-        self._tcp_sock = tcp
-        self.bound_port = tcp.getsockname()[1]
+        tcp: Optional[socket.socket] = None
+        ipc: Optional[socket.socket] = None
+        try:
+            # Bind TCP server
+            tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            tcp.bind((self.host, self._requested_port))
+            tcp.listen(16)
+            tcp.settimeout(0.25)
+            self._tcp_sock = tcp
+            self.bound_port = tcp.getsockname()[1]
 
-        # Bind Unix IPC socket (0600)
-        if self.ipc_socket_path.exists():
+            # Bind Unix IPC socket (0600)
+            if self.ipc_socket_path.exists():
+                try:
+                    self.ipc_socket_path.unlink()
+                except OSError:
+                    pass
+            self._write_ipc_token()
+            ipc = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            ipc.bind(str(self.ipc_socket_path))
             try:
-                self.ipc_socket_path.unlink()
+                os.chmod(self.ipc_socket_path, 0o600)
             except OSError:
                 pass
-        self._write_ipc_token()
-        ipc = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        ipc.bind(str(self.ipc_socket_path))
-        try:
-            os.chmod(self.ipc_socket_path, 0o600)
-        except OSError:
-            pass
-        ipc.listen(16)
-        ipc.settimeout(0.25)
-        self._ipc_sock = ipc
+            ipc.listen(16)
+            ipc.settimeout(0.25)
+            self._ipc_sock = ipc
+        except Exception:
+            for sock in (tcp, ipc):
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+            for p in (self.ipc_socket_path, self.ipc_token_path):
+                try:
+                    if p.exists():
+                        p.unlink()
+                except OSError:
+                    pass
+            with self._lock:
+                self._tcp_sock = None
+                self._ipc_sock = None
+                self._started = False
+            raise
 
         self._tcp_thread = threading.Thread(target=self._tcp_accept_loop, name="bl-tcp", daemon=True)
         self._ipc_thread = threading.Thread(target=self._ipc_accept_loop, name="bl-ipc", daemon=True)
@@ -265,12 +321,15 @@ class BridgeLinkDaemon:
         with self._lock:
             if self._stopped:
                 return
+            self._stopping = True
             self._stopped = True
             self._stop_event.set()
             sessions = list(self._sessions.values())
             self._sessions.clear()
             stores = list(self._device_stores.values())
             self._device_stores.clear()
+            workers = list(self._worker_threads)
+            self._worker_threads.clear()
             tcp = self._tcp_sock
             self._tcp_sock = None
             ipc = self._ipc_sock
@@ -291,6 +350,15 @@ class BridgeLinkDaemon:
         for t in (self._tcp_thread, self._ipc_thread):
             if t is not None and t is not threading.current_thread():
                 t.join(timeout=2.0)
+
+        for w in workers:
+            if w is not threading.current_thread():
+                w.join(timeout=1.5)
+
+        try:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
 
         for store in stores:
             try:
@@ -373,24 +441,47 @@ class BridgeLinkDaemon:
         }
 
     def unpair_peer(self, device_id: str) -> bool:
-        safe = _safe_id(device_id)
+        safe = validate_safe_id(device_id, "device_id")
         with self._lock:
+            self._unpairing.add(safe)
             sess = self._sessions.pop(safe, None)
             store = self._device_stores.pop(safe, None)
             self._device_statuses.pop(safe, None)
             self._contacts.pop(safe, None)
             self._photos.pop(safe, None)
-        if sess is not None:
-            sess.close("unpaired")
-        if store is not None:
-            store.wipe()
-        dev_dir = self.devices_dir / safe
-        if dev_dir.exists():
-            shutil.rmtree(dev_dir, ignore_errors=True)
-        key_removed = self.identity_store.delete_device_key(safe)
-        peer_removed = self.trust_store.remove_peer(safe)
-        self._log(f"unpaired peer={safe} key_removed={key_removed} peer_removed={peer_removed}")
-        return bool(key_removed or peer_removed or store is not None)
+            for k in [k for k in self._call_states if k[0] == safe]:
+                self._call_states.pop(k, None)
+            for k in [k for k in self._transfer_paths if k[0] == safe]:
+                self._transfer_paths.pop(k, None)
+            self._clipboard_history = collections.deque(
+                (e for e in self._clipboard_history if e.get("origin_device_id") != safe),
+                maxlen=self._clipboard_history.maxlen,
+            )
+            self._throttle_events = collections.deque(
+                (e for e in self._throttle_events if e.get("peer_id") != safe),
+                maxlen=self._throttle_events.maxlen,
+            )
+        try:
+            if sess is not None:
+                sess.close("unpaired")
+            if store is not None:
+                store.wipe()
+            dev_dir = (self.devices_dir / safe).resolve(strict=False)
+            devices_root = self.devices_dir.resolve(strict=False)
+            if dev_dir != devices_root:
+                try:
+                    dev_dir.relative_to(devices_root)
+                    if dev_dir.exists():
+                        shutil.rmtree(dev_dir, ignore_errors=True)
+                except ValueError:
+                    pass
+            key_removed = self.identity_store.delete_device_key(safe)
+            peer_removed = self.trust_store.remove_peer(safe)
+            self._log(f"unpaired peer={safe} key_removed={key_removed} peer_removed={peer_removed}")
+            return bool(key_removed or peer_removed or store is not None)
+        finally:
+            with self._lock:
+                self._unpairing.discard(safe)
 
     # -- TCP accept & handshake --
     def _tcp_accept_loop(self) -> None:
@@ -416,6 +507,12 @@ class BridgeLinkDaemon:
 
     def _handle_tcp_client(self, conn: socket.socket, addr: Any) -> None:
         peer_addr = f"{addr[0]}:{addr[1]}" if isinstance(addr, tuple) and len(addr) >= 2 else str(addr)
+        if self._stop_event.is_set() or self._stopping:
+            try:
+                conn.close()
+            except OSError:
+                pass
+            return
         try:
             conn.settimeout(10.0)
             verifier = make_pairing_verifier(
@@ -433,6 +530,32 @@ class BridgeLinkDaemon:
                 alpn=self.config.alpn_protocol_id,
             )
             conn.settimeout(None)
+            peer_id = validate_safe_id(str(info["peer_device_id"]), "peer_device_id")
+            self._get_device_store(peer_id)
+            self.trust_store.touch_peer(peer_id)
+
+            old: Optional[EncryptedSession] = None
+            with self._lock:
+                if self._stopping or peer_id in self._unpairing:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                    return
+                old = self._sessions.pop(peer_id, None)
+                sess = EncryptedSession(
+                    sock=conn,
+                    cipher=cipher,
+                    session_id=info["session_id"],
+                    peer_device_id=peer_id,
+                    peer_name=info["peer_name"],
+                    peer_os=info["peer_os"],
+                    peer_addr=peer_addr,
+                    sas_code=info["sas"],
+                    on_envelope=self._handle_envelope,
+                    on_close=self._on_session_close,
+                )
+                self._sessions[peer_id] = sess
         except Exception as exc:
             self._log(f"handshake failed addr={peer_addr} err={type(exc).__name__}")
             try:
@@ -441,29 +564,8 @@ class BridgeLinkDaemon:
                 pass
             return
 
-        peer_id = info["peer_device_id"]
-        self._get_device_store(peer_id)
-        self.trust_store.touch_peer(peer_id)
-
-        with self._lock:
-            old = self._sessions.pop(peer_id, None)
         if old is not None:
             old.close("replaced_by_new_session")
-
-        sess = EncryptedSession(
-            sock=conn,
-            cipher=cipher,
-            session_id=info["session_id"],
-            peer_device_id=peer_id,
-            peer_name=info["peer_name"],
-            peer_os=info["peer_os"],
-            peer_addr=peer_addr,
-            sas_code=info["sas"],
-            on_envelope=self._handle_envelope,
-            on_close=self._on_session_close,
-        )
-        with self._lock:
-            self._sessions[peer_id] = sess
         self._log(f"session connected peer={peer_id} name={info['peer_name']}")
 
     def _on_session_close(self, sess: EncryptedSession, reason: str) -> None:
@@ -510,13 +612,26 @@ class BridgeLinkDaemon:
             )
         )
 
+    def _submit_effect(self, fn: Any, *args: Any, **kwargs: Any) -> None:
+        if self._stopping:
+            return
+        try:
+            self._executor.submit(fn, *args, **kwargs)
+        except RuntimeError:
+            pass
+
     def _handle_envelope(self, sess: EncryptedSession, env: Envelope) -> None:
+        with self._lock:
+            if self._stopping or sess.peer_device_id in self._unpairing:
+                return
         try:
             self._dispatch_envelope(sess, env)
         except PathRejectedError as exc:
             self._send_error(sess, env, ScenarioResult.PATH_REJECTED, str(exc))
         except ValueError as exc:
             self._send_error(sess, env, ScenarioResult.INVALID_ARGUMENT, str(exc))
+        except PermissionError as exc:
+            self._send_error(sess, env, ScenarioResult.AUTH_FAILED, str(exc))
         except Exception as exc:
             self._log(f"envelope error cmd={env.command} err={type(exc).__name__}")
             self._send_error(
@@ -550,8 +665,10 @@ class BridgeLinkDaemon:
                 )
                 return
             if cmd == "core.unpair":
+                with self._lock:
+                    self._unpairing.add(peer_id)
                 self._send_response(sess, env, "core.unpair_ack", {"unpaired": True})
-                threading.Thread(target=self.unpair_peer, args=(peer_id,), daemon=True).start()
+                self._submit_effect(self.unpair_peer, peer_id)
                 return
 
         # DEVICE_INFO
@@ -567,13 +684,13 @@ class BridgeLinkDaemon:
         # NOTIFICATIONS
         if domain == FeatureDomain.NOTIFICATIONS:
             if cmd == "notif.posted":
-                nid = str(payload.get("id") or uuid.uuid4())
-                pkg = str(payload.get("package_id", "unknown"))
-                app_name = str(payload.get("app_name") or pkg)
-                title = str(payload.get("title", ""))
-                body = str(payload.get("body", ""))
-                priority = int(payload.get("priority", 0))
-                category = str(payload.get("category", ""))
+                nid = _opt_str(payload, "id") or str(uuid.uuid4())
+                pkg = _opt_str(payload, "package_id", "unknown")
+                app_name = _opt_str(payload, "app_name") or pkg
+                title = _opt_str(payload, "title")
+                body = _opt_str(payload, "body")
+                priority = _opt_int(payload, "priority", 0)
+                category = _opt_str(payload, "category")
 
                 decision, suppressed_count = self.throttle.evaluate(
                     pkg, priority=priority, category=category
@@ -587,6 +704,7 @@ class BridgeLinkDaemon:
                 with self._lock:
                     self._throttle_events.append(
                         {
+                            "peer_id": peer_id,
                             "id": nid,
                             "package_id": pkg,
                             "decision": decision.value,
@@ -606,25 +724,23 @@ class BridgeLinkDaemon:
                     },
                 )
 
-                # Dispatch desktop toast off the reader thread so slow notification
+                # Dispatch desktop toast on bounded executor so slow notification
                 # services never stall the encrypted session or skew throttle intervals.
                 if decision == ThrottleDecision.ALLOW:
                     urgency = "critical" if priority >= 2 else ("low" if priority < 0 else "normal")
-                    threading.Thread(
-                        target=self.notifications.send,
-                        kwargs={"summary": title or app_name, "body": body, "urgency": urgency},
-                        daemon=True,
-                    ).start()
+                    self._submit_effect(
+                        self.notifications.send,
+                        summary=title or app_name,
+                        body=body,
+                        urgency=urgency,
+                    )
                 elif decision == ThrottleDecision.SUMMARY:
-                    threading.Thread(
-                        target=self.notifications.send,
-                        kwargs={
-                            "summary": f"{app_name}: {suppressed_count} additional notification(s)",
-                            "body": "Burst notifications throttled temporarily",
-                            "urgency": "low",
-                        },
-                        daemon=True,
-                    ).start()
+                    self._submit_effect(
+                        self.notifications.send,
+                        summary=f"{app_name}: {suppressed_count} additional notification(s)",
+                        body="Burst notifications throttled temporarily",
+                        urgency="low",
+                    )
                 # SUPPRESS: stored encrypted, no toast emitted.
                 return
             if cmd in ("notif.removed", "notif.dismiss"):
@@ -697,11 +813,15 @@ class BridgeLinkDaemon:
         # CALLING
         if domain == FeatureDomain.CALLING:
             if cmd == "call.state":
-                cid = str(payload.get("call_id") or uuid.uuid4())
+                cid = _opt_str(payload, "call_id") or str(uuid.uuid4())
                 call_rec = dict(payload)
                 call_rec["call_id"] = cid
                 with self._lock:
-                    self._call_states[cid] = {**call_rec, "updated_ms": int(time.time() * 1000)}
+                    self._call_states[(peer_id, cid)] = {
+                        **call_rec,
+                        "peer_device_id": peer_id,
+                        "updated_ms": int(time.time() * 1000),
+                    }
                 store.upsert_call(call_rec)
                 self._send_response(sess, env, "call.state_ack", {"call_id": cid, "ok": True})
                 return
@@ -739,11 +859,27 @@ class BridgeLinkDaemon:
         # MEDIA_CONTROL
         if domain == FeatureDomain.MEDIA_CONTROL:
             if cmd == "media.command":
-                res = self.media_control.command(str(payload.get("action", "")), payload.get("value"))
-                self._send_response(sess, env, "media.command_ack", res)
+                action = _opt_str(payload, "action")
+                value = payload.get("value")
+
+                def _run_media_cmd() -> None:
+                    res = self.media_control.command(action, value)
+                    try:
+                        self._send_response(sess, env, "media.command_ack", res)
+                    except Exception:
+                        pass
+
+                self._submit_effect(_run_media_cmd)
                 return
             if cmd == "media.status":
-                self._send_response(sess, env, "media.status_response", self.media_control.get_status())
+                def _run_media_status() -> None:
+                    res = self.media_control.get_status()
+                    try:
+                        self._send_response(sess, env, "media.status_response", res)
+                    except Exception:
+                        pass
+
+                self._submit_effect(_run_media_status)
                 return
 
         # PHOTOS
@@ -778,28 +914,31 @@ class BridgeLinkDaemon:
                         {"accepted": False, "reason": "sensitive_dropped"},
                     )
                     return
-                text = str(payload.get("text", ""))
-                if not text and "content_b64" in payload:
+                text = _opt_str(payload, "text")
+                if not text and "content_b64" in payload and payload["content_b64"] is not None:
+                    raw_b64 = _opt_str(payload, "content_b64")
                     try:
-                        text = base64.b64decode(payload["content_b64"]).decode("utf-8", errors="replace")
-                    except Exception:
-                        text = ""
-                change_id = str(payload.get("change_id") or uuid.uuid4())
+                        text = base64.b64decode(raw_b64, validate=True).decode("utf-8", errors="replace")
+                    except Exception as exc:
+                        raise ValueError(f"Invalid content_b64: {exc}") from exc
+                change_id = _opt_str(payload, "change_id") or str(uuid.uuid4())
                 entry = {
                     "change_id": change_id,
-                    "mime_type": str(payload.get("mime_type", "text/plain")),
+                    "mime_type": _opt_str(payload, "mime_type", "text/plain"),
                     "text": text,
                     "origin_device_id": peer_id,
                     "ts_ms": int(time.time() * 1000),
                 }
                 with self._lock:
                     self._clipboard_history.append(entry)
-                applied = self.clipboard.write(text, is_sensitive=False)
+                available = self.clipboard.is_available()
+                if available:
+                    self._submit_effect(self.clipboard.write, text, is_sensitive=False)
                 self._send_response(
                     sess,
                     env,
                     "clipboard.update_ack",
-                    {"accepted": True, "change_id": change_id, "applied_to_system": applied},
+                    {"accepted": True, "change_id": change_id, "applied_to_system": available},
                 )
                 return
             if cmd == "uri.share":
@@ -877,8 +1016,9 @@ class BridgeLinkDaemon:
         )
 
     def _list_share_dir(self, raw_path: str) -> List[Dict[str, Any]]:
+        root_real = self.share_dir.resolve(strict=False)
         if raw_path in ("", "."):
-            target = self.share_dir.resolve(strict=False)
+            target = root_real
             base_rel = ""
         else:
             base_rel = sanitize_relative_path(raw_path)
@@ -889,7 +1029,14 @@ class BridgeLinkDaemon:
             raise ValueError(f"Not a directory: {raw_path}")
         entries: List[Dict[str, Any]] = []
         for child in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
-            st = child.stat()
+            try:
+                if child.is_symlink():
+                    resolved = child.resolve(strict=True)
+                    resolved.relative_to(root_real)
+                st = child.stat()
+            except (OSError, ValueError):
+                # Skip dangling symlinks or symlinks escaping the allowed share root.
+                continue
             rel = f"{base_rel}/{child.name}" if base_rel else child.name
             mime = mimetypes.guess_type(child.name)[0] or "application/octet-stream"
             entries.append(
@@ -930,15 +1077,20 @@ class BridgeLinkDaemon:
             return
 
         if cmd == "files.write":
-            raw_path = str(payload.get("path", ""))
+            raw_path = _opt_str(payload, "path")
             clean_rel = sanitize_relative_path(raw_path)
             target = resolve_safe_path(self.share_dir, clean_rel)
             if env.binary_payload_b64:
                 data = env.get_binary_bytes()
-            elif "data_b64" in payload and payload["data_b64"] is not None:
-                data = base64.b64decode(str(payload["data_b64"]))
+            elif "data_b64" in payload:
+                if not isinstance(payload["data_b64"], str):
+                    raise ValueError("Field 'data_b64' must be a base64 string")
+                try:
+                    data = base64.b64decode(payload["data_b64"], validate=True)
+                except Exception as exc:
+                    raise ValueError(f"Invalid base64 data: {exc}") from exc
             else:
-                data = str(payload.get("content", "")).encode("utf-8")
+                data = _opt_str(payload, "content").encode("utf-8")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
             self._send_response(
@@ -1061,22 +1213,25 @@ class BridgeLinkDaemon:
         cmd: str,
         payload: Dict[str, Any],
     ) -> None:
+        peer_id = sess.peer_device_id
         if cmd == "transfer.meta":
-            tid = _safe_id(str(payload.get("transfer_id") or uuid.uuid4()))
-            filename = sanitize_relative_path(str(payload.get("filename", "")))
-            target = resolve_safe_path(self.share_dir, f"transfers/{filename}")
+            tid_raw = _opt_str(payload, "transfer_id") or str(uuid.uuid4())
+            tid = _safe_id(tid_raw)
+            filename = sanitize_relative_path(_opt_str(payload, "filename"))
+            total_bytes = _opt_int(payload, "total_bytes", 0)
+            target = resolve_safe_path(self.share_dir, f"transfers/{peer_id}/{filename}")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b"")
             with self._lock:
-                self._transfer_paths[tid] = target
+                self._transfer_paths[(peer_id, tid)] = target
             tr = {
                 "transfer_id": tid,
-                "direction": str(payload.get("direction", "receive")),
+                "direction": _opt_str(payload, "direction", "receive"),
                 "filename": filename,
-                "mime_type": str(payload.get("mime_type", "application/octet-stream")),
-                "total_bytes": int(payload.get("total_bytes", 0)),
+                "mime_type": _opt_str(payload, "mime_type", "application/octet-stream"),
+                "total_bytes": total_bytes,
                 "transferred_bytes": 0,
-                "local_path": f"transfers/{filename}",
+                "local_path": f"transfers/{peer_id}/{filename}",
                 "state": "in_progress",
             }
             store.upsert_transfer(tr)
@@ -1084,15 +1239,23 @@ class BridgeLinkDaemon:
             return
 
         if cmd == "transfer.chunk":
-            tid = _safe_id(str(payload.get("transfer_id", "")))
+            tid = _safe_id(_opt_str(payload, "transfer_id"))
             with self._lock:
-                target = self._transfer_paths.get(tid)
+                target = self._transfer_paths.get((peer_id, tid))
             if target is None:
                 self._send_error(sess, env, ScenarioResult.NOT_FOUND, f"Unknown transfer: {tid}")
                 return
-            chunk = env.get_binary_bytes()
-            if not chunk and "data_b64" in payload:
-                chunk = base64.b64decode(str(payload["data_b64"]))
+            if env.binary_payload_b64:
+                chunk = env.get_binary_bytes()
+            elif "data_b64" in payload:
+                if not isinstance(payload["data_b64"], str):
+                    raise ValueError("Field 'data_b64' must be a base64 string")
+                try:
+                    chunk = base64.b64decode(payload["data_b64"], validate=True)
+                except Exception as exc:
+                    raise ValueError(f"Invalid base64 chunk: {exc}") from exc
+            else:
+                chunk = b""
             with target.open("ab") as fh:
                 fh.write(chunk)
             total_written = target.stat().st_size
@@ -1133,6 +1296,8 @@ class BridgeLinkDaemon:
             for tid, st in self._device_statuses.items():
                 lines.append(f"peer={tid} status={json.dumps(st, sort_keys=True)}")
         raw = "\n".join(lines)
+        raw = _QUOTED_SECRET_KV_RE.sub(r'"\1": "[REDACTED]"', raw)
+        raw = _QUOTED_SSID_KV_RE.sub('"ssid": "[REDACTED_SSID]"', raw)
         return DiagnosticTextSanitizer.sanitize(raw)
 
     # -- Authenticated Unix domain socket IPC server --
@@ -1166,13 +1331,21 @@ class BridgeLinkDaemon:
                 resp = {"ok": False, "error": "empty_request"}
             else:
                 req = json.loads(line.decode("utf-8"))
-                token = str(req.get("token", ""))
-                if not hmac.compare_digest(token, self._ipc_token):
-                    resp = {"ok": False, "error": "unauthorized"}
+                if not isinstance(req, dict):
+                    resp = {"ok": False, "error": "invalid_request"}
                 else:
-                    cmd = str(req.get("cmd", ""))
-                    args = req.get("args") if isinstance(req.get("args"), dict) else {}
-                    resp = self._dispatch_ipc(cmd, args)
+                    token = req.get("token")
+                    if not isinstance(token, str) or not hmac.compare_digest(
+                        token.encode("utf-8"), self._ipc_token.encode("utf-8")
+                    ):
+                        resp = {"ok": False, "error": "unauthorized"}
+                    else:
+                        cmd = req.get("cmd")
+                        args = req.get("args") if isinstance(req.get("args"), dict) else {}
+                        if not isinstance(cmd, str) or not cmd:
+                            resp = {"ok": False, "error": "missing_command"}
+                        else:
+                            resp = self._dispatch_ipc(cmd, args)
             conn.sendall((json.dumps(resp, separators=(",", ":")) + "\n").encode("utf-8"))
         except Exception as exc:
             try:
@@ -1282,7 +1455,9 @@ class BridgeLinkDaemon:
                 return {"ok": True, "data": {"calls": [], "active": {}}}
             store = self._get_device_store(peer_id)
             with self._lock:
-                active = dict(self._call_states)
+                active = {
+                    cid: rec for (pid, cid), rec in self._call_states.items() if pid == peer_id
+                }
             return {
                 "ok": True,
                 "data": {

@@ -63,6 +63,8 @@ class MdnsAdapter:
         txt_records: Optional[Dict[str, str]] = None,
     ) -> bool:
         self.stop_advertising()
+        if not isinstance(name, str) or not name or name.startswith("-"):
+            return False
         exe = shutil.which("avahi-publish-service")
         if not exe:
             return False
@@ -420,17 +422,23 @@ class NetworkAdapter:
         passphrase: str,
         interface: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Connect to a Wi-Fi network via `nmcli` without logging passphrase."""
-        if not ssid:
-            return {"ok": False, "error": "empty_ssid"}
+        """Connect to a Wi-Fi network via `nmcli` without logging or exposing passphrase in argv."""
+        if not isinstance(ssid, str) or not ssid or ssid.startswith("-"):
+            return {"ok": False, "error": "invalid_ssid"}
+        if interface is not None and (not isinstance(interface, str) or interface.startswith("-")):
+            return {"ok": False, "error": "invalid_interface"}
         if shutil.which("nmcli") is None:
             return {"ok": False, "error": "nmcli_unavailable"}
-        args = ["nmcli", "dev", "wifi", "connect", ssid]
+        args = ["nmcli", "-w", "15"]
+        input_bytes: Optional[bytes] = None
         if passphrase:
-            args.extend(["password", passphrase])
+            args.extend(["--ask", "dev", "wifi", "connect", ssid])
+            input_bytes = (passphrase + "\n").encode("utf-8")
+        else:
+            args.extend(["dev", "wifi", "connect", ssid])
         if interface:
             args.extend(["ifname", interface])
-        res = _run(args, timeout=15.0)
+        res = _run(args, input_bytes=input_bytes, timeout=20.0)
         if res is None:
             return {"ok": False, "error": "nmcli_failed"}
         if res.returncode == 0:
