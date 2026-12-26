@@ -1,60 +1,109 @@
-# Linux to Phone Link & Link to Linux
+# Linux to Phone Link and Link to Linux
 
-**Private, local-first companion suite connecting `Linux to Phone Link` (Linux desktop) and `Link to Linux` (Android).**
+<p>
+  <img src="brand/linux_to_phone_link_128.png" alt="Linux to Phone Link icon" width="88">
+  &nbsp;&nbsp;
+  <img src="brand/link_to_linux_128.png" alt="Link to Linux icon" width="88">
+</p>
 
-Pair your Android phone running **Link to Linux** with your Linux desktop running **Linux to Phone Link** directly over your local network with end-to-end encryption — no mandatory cloud accounts, no vendor lock-in, and full control from a single `brand_config.json`. (Wire protocol/package slug remains `bridgelink` for compatibility.)
+> **Status: under development and still needs testing.**
+> Automated unit, IPC, and loopback checks pass, and the signed Android APK builds. End-to-end testing on real hardware between a Linux desktop and a physical Android phone has not been completed yet. Expect bugs, rough edges, and missing UI controls until those tests happen.
 
-## Features
+Linux to Phone Link (desktop) and Link to Linux (Android) connect a Linux computer and an Android phone over your local network. You do not need a cloud account. Both apps share one brand config (`brand_config.json`) and use the `bridgelink` wire slug internally.
 
-- **Encrypted Pairing & Discovery:** QR code & 6-digit PIN pairing over LAN using mDNS (`_bridgelink._tcp.local.`), ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM encrypted sessions, and ECDSA P-256 pinned device identities.
-- **Live Device Status:** Real-time battery, charging state, Wi-Fi, signal bars, DND, ringer mode, volume, Bluetooth, hotspot, and lock state.
-- **Notifications & Anti-Spam Throttling:** Real-time notification mirroring to Linux desktop notifications with inline reply hooks and per-app burst throttling.
-- **SMS / MMS Messaging:** Thread list, message history, idempotent outbound send, status tracking, and `sms:` deep-link support.
-- **Calls & Contacts:** Call state events, dial/answer/reject/hangup/DTMF commands, call history, contacts sync, and `tel:` handler.
-- **Media Remote Control:** Play/pause/next/previous/seek and volume control via Linux MPRIS / Android MediaSession.
-- **Photos & Remote Files:** Paginated photo browser, safe remote file explorer with canonical path containment & recycle bin, and resumable two-way file transfers.
-- **Clipboard & URL Sharing:** Bidirectional clipboard sync that respects sensitive/password-manager flags, plus shared URL history.
-- **Screen Mirroring, App Remoting & Webcam:** Protocol & Linux GStreamer/`v4l2loopback` + Android service hooks ready for low-latency mirroring and phone-as-webcam.
-- **Instant Hotspot:** One-tap tethering trigger with AES-256-GCM encrypted credential exchange.
-- **Ring My Phone & Remote Controls:** Remote ringer trigger, DND, ringer mode, and volume controls.
-- **Diagnostics & Privacy:** Local sanitized log bundle export (`DiagnosticTextSanitizer`), per-feature consent toggles, and one-click unpair with database wipe.
+## What is built today
 
-## Quick Start (Linux)
+Pairing and transport:
+- You pair over LAN using a `bridgelink://pair?...` URI or a 6-digit PIN with rate limiting and expiry.
+- Both sides discover peers over mDNS (`_bridgelink._tcp.local.`), run ephemeral ECDH P-256 with HKDF-SHA256, and encrypt traffic with directional AES-256-GCM frames that reject replayed sequence numbers.
+- Each device keeps an ECDSA P-256 identity key and pins peer keys after pairing. Android confirms deep-link pairing URIs with a dialog before connecting.
+
+Desktop and mobile features:
+- Device status syncs battery level, charging state, Wi-Fi, signal, ringer mode, DND, volume, Bluetooth, hotspot, and lock state.
+- Android mirrors notifications from an isolated `:pnsvc` process to Linux desktop notifications. A burst throttle engine groups noisy apps into summary alerts.
+- Messaging covers SMS/MMS thread storage, outbound send requests, and `sms:` links.
+- Calling tracks call state, call history, and `tel:` links.
+- Clipboard sync skips entries marked sensitive by the OS. URL sharing stores recent links.
+- Remote file commands validate every path inside a configured share directory, block traversal and symlink escapes, and support a recycle bin.
+- Ring My Phone plays an alarm sound on the target device until you stop it.
+- Exported diagnostics strip emails, phone numbers, IPv4/IPv6 addresses, home paths, tokens, passphrases, and SSIDs.
+- Unpairing removes the trusted peer and deletes its per-device database and key.
+
+Still partial or awaiting hardware testing:
+- Screen mirroring, app remoting, and phone-as-webcam have protocol schemas, Android service hooks (`:accsvc` accessibility service), and Linux GStreamer/`v4l2loopback` command builders. Full live streaming UI is not finished.
+- Live Bluetooth (`bluetoothctl`), Secret Service (`secret-tool`), Avahi advertising on a multi-device LAN, hotspot switching (`nmcli`), and Android `NotificationListenerService` need real-device runs.
+- Desktop daemon IPC does not yet expose dedicated endpoints for remote call dial/hangup, remote DND toggles, notification dismissal on the phone, or listing persisted shared URLs from disk.
+
+## Repo layout
+
+| Path | Contents |
+| --- | --- |
+| `brand_config.json` | Single source of truth for app names, identifiers, URIs, UUIDs, colors, and default feature flags |
+| `brand/` | Vector and PNG icons for both apps (`48` to `1024` px) |
+| `proto/companion/v1/` | Protocol Buffers v3 schemas for envelopes, core handshake, and feature payloads |
+| `core/bridgelink_core/` | Shared Python crypto, framing, pairing, path validation, sanitizer, throttle, and encrypted SQLite store |
+| `adapters/linux/bridgelink_linux/` | Linux system adapters (Avahi, notifications, clipboard, MPRIS, NetworkManager, BlueZ, keystore) and background daemon |
+| `apps/linux/` | GTK3 desktop app (`bridgelink-desktop`), CLI (`bridgelink-cli`), daemon launcher, `.desktop` entry, and systemd user unit |
+| `apps/android/` | Native Kotlin Android project (`org.bridgelink.mobile.android`, minSdk 26, targetSdk 34) |
+| `scripts/` | Linux installer (`install_linux.sh`) and brand-label audit (`audit_brand.py`) |
+| `tests/` | Unit, IPC, loopback session, security regression, CLI, and headless GTK3 tests |
+
+## Run tests and checks
 
 ```bash
-# Run automated unit + end-to-end tests
 python3 -m unittest discover -s tests -v
+./scripts/audit_brand.py
+```
 
-# Start the background daemon
+The last test run passed 43 of 43 tests. The brand audit checks for forbidden third-party names and exits 0 when it finds none.
+
+## Install and run on Linux
+
+Prerequisites on Linux: Python 3, PyGObject with GTK 3, `python3-cryptography`, and SQLite 3. Optional tools add desktop features: `avahi-utils`, `libnotify-bin`, `wl-clipboard` or `xclip`, `playerctl`, `network-manager`, `bluez`, `libsecret-tools`, and GStreamer.
+
+```bash
+# Preview what the installer touches
+./scripts/install_linux.sh --dry-run
+
+# Symlink install (or add --copy for a standalone bundle under ~/.local/share/bridgelink/app)
+./scripts/install_linux.sh
+
+# Start the background daemon and desktop app
+systemctl --user enable --now bridgelink-daemon.service
+bridgelink-desktop
+```
+
+Or run them from the repo without installing:
+
+```bash
 python3 apps/linux/bridgelink-daemon
-
-# Launch the GTK3 desktop app
 python3 apps/linux/bridgelink-desktop
-
-# Use the CLI
 python3 apps/linux/bridgelink-cli status
 python3 apps/linux/bridgelink-cli pair-info
 ```
 
-## Quick Start (Android)
+The daemon keeps its Unix IPC socket and per-session bearer token inside the runtime directory with `0600` permissions.
 
-The Android companion app **Link to Linux** (`org.bridgelink.mobile.android`) is located in `apps/android/`.
+## Build the Android app
+
+Open `apps/android/` in Android Studio, or build from the shell with JDK 17 and Android SDK 34:
 
 ```bash
 cd apps/android
-./gradlew assembleRelease --no-daemon
+./gradlew assembleDebug --no-daemon
 ```
 
-The built APK is written to `apps/android/app/build/outputs/apk/release/app-release.apk`.
+The debug APK goes to `apps/android/app/build/outputs/apk/debug/app-debug.apk`. Set up your own release keystore if you build `assembleRelease`. Do not commit `.jks` files or `local.properties`.
 
-## Branding & Icons
+Android permissions stay opt-in. Notification access, accessibility input control, and Quick Settings tile activation live behind standard Android system settings.
 
-Edit `brand_config.json` to customize the app name, package IDs, URI scheme, UUIDs, colors, and default feature flags.
+## Privacy and security notes
 
-Clean-room flagship icons are stored in `brand/`:
-- Desktop (`Linux to Phone Link`): `brand/linux_to_phone_link_{1024,512,256,128,64,48}.png`
-- Android (`Link to Linux`): `brand/link_to_linux_{1024,512,256,128,64,48}.png` (and Android mipmap/adaptive icon drawables in `apps/android/app/src/main/res/`)
+- Pairing, discovery, and feature traffic stay on your local network.
+- Sensitive fields in per-device SQLite databases use AES-256-GCM encryption keyed per device.
+- `apps/android/app/src/main/res/xml/network_security_config.xml` blocks cleartext traffic, and `allowBackup` is off.
+- Keystores, build outputs, `dist/`, `.planning/`, and `local.properties` stay out of git.
 
-## License
+## License and notices
 
-Clean-room original implementation. See `THIRD_PARTY_NOTICES.txt` for open-source runtime dependencies.
+Original implementation written from scratch for Linux and Android. See `THIRD_PARTY_NOTICES.txt` for open-source runtime dependencies.
